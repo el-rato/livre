@@ -1,3 +1,19 @@
-//! Book layout engine: HTML + CSS subset -> styled boxes -> lines (parley) -> paginated pages. (M2)
+//! Livre's book layout engine.
 //!
-//! Placeholder crate created in M0; see spec.md.
+//! Pipeline: XHTML → DOM ([`dom`]) → CSS subset cascade ([`css`], [`style`]) →
+//! blocks of parley paragraphs, images and rules → pages ([`engine`]).
+//! The output is a display list per page; drawing it is `livre-render`'s job.
+
+pub mod css;
+pub mod dom;
+pub mod engine;
+pub mod hyphenate;
+pub mod style;
+
+pub use engine::{
+    BRUSH_LINK, BRUSH_TEXT, Block, BlockKind, Brush, Chapter, LayoutEngine, Page, PageItem,
+    ReadingStyle, Resources, Viewport,
+};
+
+#[cfg(test)]
+mod tests;

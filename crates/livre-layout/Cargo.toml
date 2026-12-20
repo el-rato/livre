@@ -8,6 +8,12 @@ license.workspace = true
 publish = false
 
 [dependencies]
+parley.workspace = true
+quick-xml.workspace = true
+html5ever.workspace = true
+markup5ever_rcdom.workspace = true
+hyphenation.workspace = true
+tracing.workspace = true
 
 [lints]
 workspace = true

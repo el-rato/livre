@@ -6,7 +6,8 @@
 - UI: **Slint** (only `livre-app` depends on it). GPU: **wgpu** via Slint interop; page textures drawn with vello.
 - EPUB: **our own layout engine** (html5ever → CSS-subset cascade → parley lines → paginate). No webview, no Blitz (fallback idea only).
 - PDF: **hayro (pure Rust) first, pdfium-render fallback** behind a `PdfBackend` trait.
-- Page turns: **slide** (M2) and **realistic curl** via a WGSL shader (M6).
+- Page turns: **slide** and **curl** (default; user asked for it early). Curl is CPU for now (`livre-render::curl`,
+  cylinder model, back shows mirrored text at 24%); M6 moves the same geometry to a WGSL shader.
 - Reader UI: **immersive**: controls fade in on mouse move/tap and hide after 2 s.
 - Library: **both** import (copied to `%LOCALAPPDATA%\Livre\Library`) and watched folders (`notify`). SQLite (`rusqlite` + FTS5).
 - AI: **hybrid**. The offline WordNet dictionary always works; Claude API (user key in Credential Manager via `keyring`) adds:
@@ -35,7 +36,10 @@
 ## Dev environment (this machine)
 - Build via `.\dev.ps1 <cargo args>` (e.g. `.\dev.ps1 run`, `.\dev.ps1 test --workspace`). Plain `cargo` fails here:
   VS Community has link.exe but no CRT libs, so the script loads Build Tools' vcvars64; long paths overflow MAX_PATH, so the target dir is short.
-- Rust 1.100 stable, Windows SDK 10.0.26100. First full build ~11 min; incremental is fast.
+- Rust 1.100 stable (MSRV 1.96 for parley 0.14), Windows SDK 10.0.26100. First full build ~11 min; incremental is fast.
+- Don't point `CARGO_TARGET_DIR` at the temp scratchpad: it gets cleaned mid-build. `dev.ps1`'s default
+  (`%LOCALAPPDATA%\livre-target`) is the build cache.
+- Dev profile optimises all deps + livre-layout/render/epub (opt-level 3): debug builds must still turn pages smoothly.
 - `LIVRE_DATA_DIR` overrides the data root (%LOCALAPPDATA%\Livre) for test runs.
 - PowerShell eats a bare `--`: write `.\dev.ps1 clippy --workspace --all-targets '--' -D warnings`.
 - Slint widgets aren't in the accessibility tree and ignore background clicks: for UI checks, launch with a prepared
@@ -72,6 +76,16 @@
   dialog inside a Slint callback stalls the event loop (Explorer stuck on "Working on it…").
 - Gotchas: layouts inside a Flickable or a plain Rectangle stretch to fill → set `alignment: start`/explicit height.
   Screen-control screenshots mask other apps; use `app_screenshot` for unmasked Livre views. Polish idea: sort ignoring "The/A".
-- [ ] M2 EPUB reader ← **next** · M3 PDF · M4 Annotations · M5 Dict/Search/TTS · M6 Curl · M7 AI · M8 Stats · M9 Ship
+- M2 (in progress, branch `m2/epub-reader`, pushed 2026-12-20; 49 tests):
+  - `livre-epub::EpubBook` (spine, nav/NCX TOC, `resolve_path`). `livre-layout`: XHTML (quick-xml, html5ever fallback) →
+    CSS-subset cascade (UA sheet + book sheets) → parley paragraphs → paginate (orphans/widows 2, keep-with-next).
+    Hyphenation: soft hyphens in layout text only (`Block::soft_hyphens`, `chapter_offset`), embedded TeX patterns,
+    ≥3 letters per side; renderer hangs a hyphen at soft-hyphen breaks. Locators = `epub:{spine}:{plain-text byte offset}`.
+  - `livre-render`: swash glyphs → RGBA page (1:1 device pixels; Slint positions snapped to `1phx`), `render_curl`.
+  - App `reader.rs`: worker thread per book (layout/render/curl; background layout pauses 600 ms after turns),
+    UI controller (slide/curl animations, drag, ≤2 curl frames in flight), `ReaderState` global in `ui/reader.slint`
+    (top bar, scrubber, TOC panel, Aa panel: 7 themes, fonts, size, spacing, margins, justify, page turn).
+  - Not yet visually verified by me: curl in-app, Aa panel, TOC panel.
+- [ ] M2 EPUB reader ← **now** · M3 PDF · M4 Annotations · M5 Dict/Search/TTS · M6 Curl · M7 AI · M8 Stats · M9 Ship
 
 _Update the Status list and add new locked decisions here as work progresses. Keep this file short._

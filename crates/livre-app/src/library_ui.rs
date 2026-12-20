@@ -25,7 +25,11 @@ pub struct LibraryUi {
 
 pub type Shared = Rc<RefCell<LibraryUi>>;
 
-pub fn install(ui: &AppWindow, paths: &AppPaths) -> anyhow::Result<Shared> {
+pub fn install(
+    ui: &AppWindow,
+    paths: &AppPaths,
+    reader: crate::reader::Shared,
+) -> anyhow::Result<Shared> {
     let state: Shared = Rc::new(RefCell::new(LibraryUi {
         lib: Library::open(paths)?,
         paths: paths.clone(),
@@ -87,17 +91,15 @@ pub fn install(ui: &AppWindow, paths: &AppPaths) -> anyhow::Result<Shared> {
         let weak = ui.as_weak();
         ui.on_open_book(move |id| {
             let Some(ui) = weak.upgrade() else { return };
-            let mut s = state.borrow_mut();
+            let s = state.borrow_mut();
             match s.lib.get(id.into()) {
                 Ok(Some(book)) => {
                     if let Err(err) = s.lib.mark_opened(book.id) {
                         tracing::warn!(%err, "could not record opening");
                     }
                     tracing::info!(id = book.id, title = %book.title, "open book");
-                    let item = s.book_item(&book);
-                    ui.set_reader_book(item);
-                    ui.set_reader_open(true);
                     drop(s);
+                    crate::reader::Reader::open(&reader, &book);
                     refresh(&ui, &state);
                 }
                 Ok(None) => tracing::warn!(id, "book not found"),

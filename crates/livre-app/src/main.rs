@@ -3,6 +3,7 @@
 
 mod library_ui;
 mod logging;
+mod reader;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -30,9 +31,8 @@ fn main() -> anyhow::Result<()> {
 
     let settings_file = paths.settings_file();
     ui.on_theme_selected(move |mode| {
-        let settings = Settings {
-            theme: from_ui_theme(mode),
-        };
+        let mut settings = Settings::load(&settings_file);
+        settings.theme = from_ui_theme(mode);
         match settings.save(&settings_file) {
             Ok(()) => tracing::info!(theme = ?settings.theme, "theme changed"),
             Err(err) => tracing::error!(%err, "could not save settings"),
@@ -40,7 +40,8 @@ fn main() -> anyhow::Result<()> {
     });
 
     install_toast(&ui);
-    let _library = library_ui::install(&ui, &paths).context("opening the library")?;
+    let reader = reader::install(&ui, &paths);
+    let _library = library_ui::install(&ui, &paths, reader).context("opening the library")?;
     install_drag_and_drop(&ui, &paths);
 
     // Files passed on the command line (or via "Open with") are imported.

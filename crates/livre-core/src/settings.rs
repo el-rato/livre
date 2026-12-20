@@ -20,10 +20,82 @@ pub enum ThemeMode {
     Night,
 }
 
+/// Page colours in the reader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReaderTheme {
+    #[default]
+    Original,
+    Quiet,
+    Paper,
+    Calm,
+    Focus,
+    Night,
+    Oled,
+}
+
+impl ReaderTheme {
+    pub const ALL: [ReaderTheme; 7] = [
+        ReaderTheme::Original,
+        ReaderTheme::Quiet,
+        ReaderTheme::Paper,
+        ReaderTheme::Calm,
+        ReaderTheme::Focus,
+        ReaderTheme::Night,
+        ReaderTheme::Oled,
+    ];
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|t| *t == self).unwrap_or(0)
+    }
+}
+
+/// How pages turn in the reader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PageTurn {
+    Slide,
+    /// The sheet curls over; its back shows the text faintly mirrored.
+    #[default]
+    Curl,
+}
+
+/// Typography and page settings chosen in the reader's Aa panel.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReaderPrefs {
+    pub theme: ReaderTheme,
+    /// Font family name, or `None` for the publisher's fonts.
+    pub font: Option<String>,
+    /// Body text size in logical px.
+    pub font_size: f32,
+    /// Line height as a multiple of the font size.
+    pub line_spacing: f32,
+    /// Left/right page margin in logical px.
+    pub margins: f32,
+    pub justify: bool,
+    pub page_turn: PageTurn,
+}
+
+impl Default for ReaderPrefs {
+    fn default() -> Self {
+        Self {
+            theme: ReaderTheme::Original,
+            font: Some("Georgia".into()),
+            font_size: 19.0,
+            line_spacing: 1.5,
+            margins: 56.0,
+            justify: true,
+            page_turn: PageTurn::Curl,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub theme: ThemeMode,
+    pub reader: ReaderPrefs,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -70,6 +142,11 @@ mod tests {
         let path = dir.path().join("settings.json");
         let settings = Settings {
             theme: ThemeMode::Paper,
+            reader: ReaderPrefs {
+                font: None,
+                font_size: 22.0,
+                ..Default::default()
+            },
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);

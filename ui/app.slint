@@ -1,9 +1,10 @@
 import { Theme, ThemeMode, Icons } from "theme.slint";
 import { SidebarItem } from "components.slint";
 import { BookItem } from "books.slint";
-import { HomePage, LibraryPage, PdfPage, PlaceholderPage, ReaderPlaceholder, SettingsPage } from "pages.slint";
+import { HomePage, LibraryPage, PdfPage, PlaceholderPage, SettingsPage } from "pages.slint";
+import { ReaderView, ReaderState, TocItem, ReaderSwatch, ReaderColors } from "reader.slint";
 
-export { Theme, ThemeMode, BookItem }
+export { Theme, ThemeMode, BookItem, ReaderState, TocItem, ReaderSwatch, ReaderColors }
 
 // Pages: 0 Home · 1 Library · 2 PDFs · 3 Highlights · 4 Settings
 component PageHost inherits Rectangle {
@@ -36,7 +37,6 @@ export component AppWindow inherits Window {
     in property <bool> drop-active;
     in property <string> toast;
     in property <bool> toast-visible;
-    in property <BookItem> reader-book;
     in-out property <bool> reader-open;
 
     callback add-books();
@@ -48,11 +48,16 @@ export component AppWindow inherits Window {
     // Background work asks the UI thread to reload library data.
     callback refresh-requested();
     callback show-toast(string);
+    // The window size changed (the reader re-paginates).
+    callback window-resized();
 
     function open(id: int) {
-        key-handler.focus();
         root.open-book(id);
+        reader.grab-focus();
     }
+
+    changed width => { root.window-resized(); }
+    changed height => { root.window-resized(); }
 
     title: "Livre";
     preferred-width: 1180px;
@@ -179,29 +184,14 @@ export component AppWindow inherits Window {
         }
     }
 
-    // Reader (placeholder until M2) slides over everything.
-    reader := ReaderPlaceholder {
+    // The reader fades up over everything.
+    reader := ReaderView {
         width: root.width;
         height: root.height;
-        book: root.reader-book;
         opacity: root.reader-open ? 1 : 0;
         y: root.reader-open ? 0px : 24px;
         visible: self.opacity > 0;
         animate opacity, y { duration: Theme.normal; easing: ease-out; }
-        close => { root.reader-open = false; }
-    }
-
-    // Esc closes the reader.
-    key-handler := FocusScope {
-        width: 0px;
-        height: 0px;
-        key-pressed(event) => {
-            if (event.text == Key.Escape && root.reader-open) {
-                root.reader-open = false;
-                return accept;
-            }
-            reject
-        }
     }
 
     // Drag-and-drop target.

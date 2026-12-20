@@ -30,6 +30,14 @@ const MIGRATIONS: &[&str] = &[
         path TEXT NOT NULL UNIQUE
     );
     "#,
+    // v2: reading positions (locators, never page numbers)
+    r#"
+    CREATE TABLE positions (
+        book_id    INTEGER PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
+        locator    TEXT    NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+    "#,
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {

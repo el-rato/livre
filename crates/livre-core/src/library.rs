@@ -12,6 +12,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::AppPaths;
 use crate::db;
+use crate::locator::Locator;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LibraryError {
@@ -367,6 +368,35 @@ impl Library {
         Ok(())
     }
 
+    /// Remember where the reader is in a book. `progress` is 0..=1 through the whole book.
+    pub fn save_position(&self, id: i64, locator: &Locator, progress: f64) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO positions (book_id, locator, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(book_id) DO UPDATE SET locator = ?2, updated_at = ?3",
+            params![id, locator.to_string(), now()],
+        )?;
+        tx.execute(
+            "UPDATE books SET progress = ?2 WHERE id = ?1",
+            params![id, progress.clamp(0.0, 1.0)],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The saved reading position, if any (an unparsable one counts as none).
+    pub fn position(&self, id: i64) -> Result<Option<Locator>> {
+        let text: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT locator FROM positions WHERE book_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(text.and_then(|t| t.parse().ok()))
+    }
+
     /// Forget watched books whose file is gone. Returns how many were removed.
     pub fn prune_missing(&self) -> Result<usize> {
         let mut stmt = self
@@ -632,6 +662,25 @@ mod tests {
         assert!(book.file_path.exists());
         assert!(book.cover_path.as_ref().unwrap().exists());
         assert_eq!(lib.count().unwrap(), 1);
+    }
+
+    #[test]
+    fn reading_position_round_trip_updates_progress() {
+        let (dir, lib) = library();
+        let src = dir.path().join("p.epub");
+        write_epub(&src, "Persuasion", "Jane Austen", false);
+        let ImportOutcome::Added(book) = lib.import(&src).unwrap() else {
+            panic!("expected Added")
+        };
+        assert_eq!(lib.position(book.id).unwrap(), None);
+        let loc = Locator::Epub {
+            spine: 2,
+            offset: 512,
+        };
+        lib.save_position(book.id, &loc, 0.25).unwrap();
+        lib.save_position(book.id, &loc, 0.4).unwrap();
+        assert_eq!(lib.position(book.id).unwrap(), Some(loc));
+        assert!((lib.get(book.id).unwrap().unwrap().progress - 0.4).abs() < 1e-9);
     }
 
     #[test]
