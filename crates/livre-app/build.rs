@@ -1,5 +1,9 @@
 fn main() {
-    slint_build::compile("../../ui/app.slint").expect("failed to compile Slint UI");
+    // Pin the widget style so Windows and Linux render the same UI (the default
+    // style depends on the build machine, e.g. "qt" when Qt is installed).
+    let config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
+    slint_build::compile_with_config("../../ui/app.slint", config)
+        .expect("failed to compile Slint UI");
 
     // Embed the app icon and version info into livre.exe (shown in Explorer,
     // the taskbar and file Properties). Needs rc.exe from the Windows SDK.

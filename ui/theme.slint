@@ -1,6 +1,14 @@
 // App-wide design tokens. Reading-view themes (Quiet, Calm, Focus, OLED) come in M2.
 import { Palette } from "std-widgets.slint";
 
+// Bundled fonts (OFL), embedded in the binary so Windows and Linux look the same.
+import "../assets/fonts/Inter-Regular.ttf";
+import "../assets/fonts/Inter-SemiBold.ttf";
+import "../assets/fonts/Inter-Bold.ttf";
+import "../assets/fonts/Literata-Regular.ttf";
+import "../assets/fonts/Literata-SemiBold.ttf";
+import "../assets/fonts/Literata-Bold.ttf";
+
 export enum ThemeMode { auto, original, paper, night }
 
 export global Theme {
@@ -30,25 +38,26 @@ export global Theme {
     // Shape & type
     out property <length> radius: 10px;
     out property <length> radius-large: 16px;
-    out property <string> ui-font: "Segoe UI Variable Text";
-    out property <string> serif: "Georgia";
-    out property <string> icon-font: "Segoe Fluent Icons";
+    out property <string> ui-font: "Inter";
+    out property <string> serif: "Literata";
 
     // Motion
     out property <duration> fast: 150ms;
     out property <duration> normal: 220ms;
 }
 
-// Segoe Fluent Icons code points.
+// Lucide icons (ISC, assets/icons/LICENSE-lucide.txt), embedded at compile time.
+// Draw them with `Icon` (components.slint), which tints them to any color.
 export global Icons {
-    out property <string> home: "\u{E80F}";
-    out property <string> library: "\u{E8F1}";
-    out property <string> document: "\u{E8A5}";
-    out property <string> highlight: "\u{E7E6}";
-    out property <string> settings: "\u{E713}";
-    out property <string> add: "\u{E710}";
-    out property <string> book: "\u{E736}";
-    out property <string> search: "\u{E721}";
-    out property <string> folder: "\u{E8B7}";
-    out property <string> back: "\u{E72B}";
+    out property <image> home: @image-url("../assets/icons/house.svg");
+    out property <image> library: @image-url("../assets/icons/library.svg");
+    out property <image> document: @image-url("../assets/icons/file-text.svg");
+    out property <image> highlight: @image-url("../assets/icons/highlighter.svg");
+    out property <image> settings: @image-url("../assets/icons/settings.svg");
+    out property <image> add: @image-url("../assets/icons/plus.svg");
+    out property <image> book: @image-url("../assets/icons/book-open.svg");
+    out property <image> search: @image-url("../assets/icons/search.svg");
+    out property <image> folder: @image-url("../assets/icons/folder.svg");
+    out property <image> back: @image-url("../assets/icons/arrow-left.svg");
+    out property <image> clear: @image-url("../assets/icons/x.svg");
 }

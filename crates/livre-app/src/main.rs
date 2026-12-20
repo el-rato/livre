@@ -24,6 +24,8 @@ fn main() -> anyhow::Result<()> {
 
     let settings = Settings::load(&paths.settings_file());
 
+    #[cfg(target_os = "linux")]
+    select_linux_backend().context("starting the windowing backend")?;
     let ui = AppWindow::new().context("creating main window")?;
     ui.global::<Theme>().set_mode(to_ui_theme(settings.theme));
     ui.set_greeting(greeting(chrono::Local::now().hour()).into());
@@ -71,8 +73,25 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The app id that ties Livre's window to `livre.desktop` (Wayland `app_id`,
+/// X11 `WM_CLASS`), so docks and taskbars show the right name and icon.
+#[cfg(target_os = "linux")]
+const LINUX_APP_ID: &str = "livre";
+
+#[cfg(target_os = "linux")]
+fn select_linux_backend() -> Result<(), slint::PlatformError> {
+    use winit::platform::wayland::WindowAttributesExtWayland;
+    slint::BackendSelector::new()
+        .backend_name("winit".into())
+        // Sets the same field winit uses for both Wayland and X11.
+        .with_winit_window_attributes_hook(|attrs| attrs.with_name(LINUX_APP_ID, LINUX_APP_ID))
+        .select()
+}
+
 /// Center the window on its monitor, shrinking it if it wouldn't fit
 /// (Windows' default placement can push the bottom under the taskbar).
+/// Wayland doesn't let apps position windows, so there it only resizes; the
+/// compositor places (or tiles) the window.
 fn fit_to_screen(w: &winit::window::Window) {
     let Some(monitor) = w.current_monitor() else {
         return;
@@ -121,7 +140,7 @@ fn install_toast(ui: &AppWindow) {
     });
 }
 
-/// Files dragged from Explorer onto the window are imported. winit delivers one
+/// Files dragged from the file manager onto the window are imported. winit delivers one
 /// event per file, so collect them briefly and import them as one batch.
 fn install_drag_and_drop(ui: &AppWindow, paths: &AppPaths) {
     let pending: Rc<RefCell<Vec<PathBuf>>> = Rc::default();

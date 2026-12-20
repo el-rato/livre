@@ -533,7 +533,8 @@ fn title_from_file_name(path: &Path) -> String {
     }
 }
 
-/// Make a string safe as one Windows path component, and keep it short.
+/// Make a string safe as one path component on Windows (the strictest of our
+/// platforms, so a library folder can move between OSes), and keep it short.
 fn sanitize_component(name: &str) -> String {
     const RESERVED: &[&str] = &[
         "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
