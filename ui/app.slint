@@ -1,0 +1,274 @@
+import { Theme, ThemeMode, Icons } from "theme.slint";
+import { SidebarItem } from "components.slint";
+import { BookItem } from "books.slint";
+import { HomePage, LibraryPage, PdfPage, PlaceholderPage, ReaderPlaceholder, SettingsPage } from "pages.slint";
+
+export { Theme, ThemeMode, BookItem }
+
+// Pages: 0 Home · 1 Library · 2 PDFs · 3 Highlights · 4 Settings
+component PageHost inherits Rectangle {
+    in property <bool> active;
+    opacity: active ? 1 : 0;
+    visible: self.opacity > 0;
+    animate opacity { duration: Theme.normal; easing: ease-out; }
+    @children
+}
+
+export component AppWindow inherits Window {
+    icon: @image-url("../assets/livre.png");
+    in property <string> greeting: "Welcome";
+    in-out property <int> page: 0;
+
+    // Library data, filled from Rust.
+    in property <[BookItem]> library-books;
+    in property <[BookItem]> pdf-books;
+    in property <[BookItem]> reading-books;
+    in property <[BookItem]> recent-books;
+    in property <int> library-count;
+    in property <[string]> watched-folders;
+
+    // Library query (two-way so Rust can read it).
+    in-out property <string> search;
+    in-out property <int> sort;    // 0 Recent · 1 Title · 2 Author
+    in-out property <int> filter;  // 0 All · 1 EPUB · 2 PDF
+
+    // Transient UI state.
+    in property <bool> drop-active;
+    in property <string> toast;
+    in property <bool> toast-visible;
+    in property <BookItem> reader-book;
+    in-out property <bool> reader-open;
+
+    callback add-books();
+    callback add-folder();
+    callback remove-folder(string);
+    callback open-book(int);
+    callback query-changed();
+    callback theme-selected(ThemeMode);
+    // Background work asks the UI thread to reload library data.
+    callback refresh-requested();
+    callback show-toast(string);
+
+    function open(id: int) {
+        key-handler.focus();
+        root.open-book(id);
+    }
+
+    title: "Livre";
+    preferred-width: 1180px;
+    preferred-height: 760px;
+    min-width: 860px;
+    min-height: 560px;
+    background: Theme.background;
+    default-font-family: Theme.ui-font;
+    animate background { duration: Theme.normal; }
+
+    HorizontalLayout {
+        // Sidebar
+        Rectangle {
+            width: 230px;
+            background: Theme.surface;
+            animate background { duration: Theme.normal; }
+
+            VerticalLayout {
+                padding: 14px;
+                padding-top: 20px;
+                spacing: 2px;
+
+                Text {
+                    text: "Livre";
+                    font-family: Theme.serif;
+                    font-size: 26px;
+                    font-weight: 700;
+                    color: Theme.text;
+                    height: 52px;
+                    vertical-alignment: top;
+                }
+                SidebarItem {
+                    icon: Icons.home;
+                    label: "Home";
+                    selected: root.page == 0;
+                    clicked => { root.page = 0; }
+                }
+                SidebarItem {
+                    icon: Icons.library;
+                    label: "Library";
+                    selected: root.page == 1;
+                    clicked => { root.page = 1; }
+                }
+                SidebarItem {
+                    icon: Icons.document;
+                    label: "PDFs";
+                    selected: root.page == 2;
+                    clicked => { root.page = 2; }
+                }
+                SidebarItem {
+                    icon: Icons.highlight;
+                    label: "Highlights";
+                    selected: root.page == 3;
+                    clicked => { root.page = 3; }
+                }
+                Rectangle { vertical-stretch: 1; }
+                SidebarItem {
+                    icon: Icons.settings;
+                    label: "Settings";
+                    selected: root.page == 4;
+                    clicked => { root.page = 4; }
+                }
+            }
+        }
+
+        Rectangle {
+            width: 1px;
+            background: Theme.separator;
+        }
+
+        // Content
+        Rectangle {
+            horizontal-stretch: 1;
+
+            PageHost {
+                active: root.page == 0;
+                HomePage {
+                    greeting: root.greeting;
+                    reading-books: root.reading-books;
+                    recent-books: root.recent-books;
+                    browse-library => { root.page = 1; }
+                    open(id) => { root.open(id); }
+                }
+            }
+            PageHost {
+                active: root.page == 1;
+                LibraryPage {
+                    books: root.library-books;
+                    library-count: root.library-count;
+                    search <=> root.search;
+                    sort <=> root.sort;
+                    filter <=> root.filter;
+                    add-books => { root.add-books(); }
+                    open(id) => { root.open(id); }
+                    query-changed => { root.query-changed(); }
+                }
+            }
+            PageHost {
+                active: root.page == 2;
+                PdfPage {
+                    books: root.pdf-books;
+                    add-books => { root.add-books(); }
+                    open(id) => { root.open(id); }
+                }
+            }
+            PageHost {
+                active: root.page == 3;
+                PlaceholderPage {
+                    title: "Highlights";
+                    icon: Icons.highlight;
+                    empty-title: "No highlights yet";
+                    empty-message: "Select text while reading to highlight it or add a note.";
+                }
+            }
+            PageHost {
+                active: root.page == 4;
+                SettingsPage {
+                    watched-folders: root.watched-folders;
+                    theme-selected(mode) => { root.theme-selected(mode); }
+                    add-folder => { root.add-folder(); }
+                    remove-folder(path) => { root.remove-folder(path); }
+                }
+            }
+        }
+    }
+
+    // Reader (placeholder until M2) slides over everything.
+    reader := ReaderPlaceholder {
+        width: root.width;
+        height: root.height;
+        book: root.reader-book;
+        opacity: root.reader-open ? 1 : 0;
+        y: root.reader-open ? 0px : 24px;
+        visible: self.opacity > 0;
+        animate opacity, y { duration: Theme.normal; easing: ease-out; }
+        close => { root.reader-open = false; }
+    }
+
+    // Esc closes the reader.
+    key-handler := FocusScope {
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => {
+            if (event.text == Key.Escape && root.reader-open) {
+                root.reader-open = false;
+                return accept;
+            }
+            reject
+        }
+    }
+
+    // Drag-and-drop target.
+    Rectangle {
+        width: root.width;
+        height: root.height;
+        visible: self.opacity > 0;
+        opacity: root.drop-active ? 1 : 0;
+        animate opacity { duration: Theme.fast; }
+        background: Theme.background.with-alpha(0.82);
+
+        Rectangle {
+            x: 24px;
+            y: 24px;
+            width: parent.width - 48px;
+            height: parent.height - 48px;
+            border-radius: 20px;
+            border-width: 3px;
+            border-color: Theme.accent;
+            background: Theme.accent-soft;
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 10px;
+                Text {
+                    text: Icons.add;
+                    font-family: Theme.icon-font;
+                    font-size: 44px;
+                    color: Theme.accent;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "Drop to add to your library";
+                    font-family: Theme.serif;
+                    font-size: 26px;
+                    color: Theme.text;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "EPUB and PDF files, or whole folders";
+                    font-size: 13px;
+                    color: Theme.text-secondary;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+    }
+
+    // Toast
+    Rectangle {
+        property <length> w: toast-text.preferred-width + 40px;
+        x: (root.width - self.w) / 2;
+        y: root.height - 64px + (root.toast-visible ? 0px : 16px);
+        width: self.w;
+        height: 40px;
+        border-radius: 20px;
+        background: Theme.dark ? #3a3a3c : #1d1d1f;
+        drop-shadow-blur: 16px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: #00000040;
+        opacity: root.toast-visible ? 1 : 0;
+        visible: self.opacity > 0;
+        animate opacity, y { duration: Theme.normal; easing: ease-out; }
+        toast-text := Text {
+            text: root.toast;
+            font-size: 13px;
+            color: #ffffff;
+        }
+    }
+}

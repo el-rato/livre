@@ -1,0 +1,29 @@
+[package]
+name = "livre-app"
+description = "Livre desktop app: Slint UI and wiring."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "livre"
+path = "src/main.rs"
+
+[dependencies]
+livre-core.workspace = true
+rfd.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+slint.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracing-appender.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true
+winresource = "0.1"
+
+[lints]
+workspace = true

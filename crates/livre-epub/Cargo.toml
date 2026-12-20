@@ -1,0 +1,17 @@
+[package]
+name = "livre-epub"
+description = "EPUB container parsing: OPF, spine, table of contents, resources, CFI locators."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+zip.workspace = true
+quick-xml.workspace = true
+percent-encoding.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

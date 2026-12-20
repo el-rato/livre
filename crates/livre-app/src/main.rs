@@ -1,0 +1,210 @@
+// No console window in release builds.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod library_ui;
+mod logging;
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use anyhow::Context;
+use chrono::Timelike;
+use livre_core::{AppPaths, Settings, ThemeMode as CoreTheme};
+use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
+use slint::{ComponentHandle, Timer, TimerMode};
+
+slint::include_modules!();
+
+fn main() -> anyhow::Result<()> {
+    let paths = AppPaths::resolve().context("resolving app data folder")?;
+    let _log_guard = logging::init(&paths.logs())?;
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), root = ?paths.root(), "starting Livre");
+
+    let settings = Settings::load(&paths.settings_file());
+
+    let ui = AppWindow::new().context("creating main window")?;
+    ui.global::<Theme>().set_mode(to_ui_theme(settings.theme));
+    ui.set_greeting(greeting(chrono::Local::now().hour()).into());
+
+    let settings_file = paths.settings_file();
+    ui.on_theme_selected(move |mode| {
+        let settings = Settings {
+            theme: from_ui_theme(mode),
+        };
+        match settings.save(&settings_file) {
+            Ok(()) => tracing::info!(theme = ?settings.theme, "theme changed"),
+            Err(err) => tracing::error!(%err, "could not save settings"),
+        }
+    });
+
+    install_toast(&ui);
+    let _library = library_ui::install(&ui, &paths).context("opening the library")?;
+    install_drag_and_drop(&ui, &paths);
+
+    // Files passed on the command line (or via "Open with") are imported.
+    let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    if !args.is_empty() {
+        library_ui::import_in_background(ui.as_weak(), paths.clone(), args);
+    }
+
+    ui.show().context("showing main window")?;
+    // The native window only exists once the event loop runs.
+    let weak = ui.as_weak();
+    let _ = slint::spawn_local(async move {
+        let Some(ui) = weak.upgrade() else { return };
+        match ui.window().winit_window().await {
+            // Give Windows a moment to finish showing the window first;
+            // moving it mid-creation can leave it minimized.
+            Ok(w) => Timer::single_shot(Duration::from_millis(250), move || {
+                if !w.is_minimized().unwrap_or(false) {
+                    fit_to_screen(&w);
+                }
+            }),
+            Err(err) => tracing::debug!(%err, "no winit window to fit"),
+        }
+    });
+    slint::run_event_loop().context("running event loop")?;
+    ui.hide().ok();
+    tracing::info!("Livre closed");
+    Ok(())
+}
+
+/// Center the window on its monitor, shrinking it if it wouldn't fit
+/// (Windows' default placement can push the bottom under the taskbar).
+fn fit_to_screen(w: &winit::window::Window) {
+    let Some(monitor) = w.current_monitor() else {
+        return;
+    };
+    let screen = monitor.size();
+    let origin = monitor.position();
+    let frame = w.outer_size();
+    let inner = w.inner_size();
+    let chrome_h = frame.height.saturating_sub(inner.height);
+    // Leave room for the taskbar and some breathing space.
+    let max_w = screen.width * 92 / 100;
+    let max_h = screen.height * 86 / 100;
+    let mut frame_w = frame.width;
+    let mut frame_h = frame.height;
+    if frame.width > max_w || frame.height > max_h {
+        let width = inner.width.min(max_w);
+        let height = inner.height.min(max_h.saturating_sub(chrome_h));
+        let _ = w.request_inner_size(winit::dpi::PhysicalSize::new(width, height));
+        frame_w = width + frame.width.saturating_sub(inner.width);
+        frame_h = height + chrome_h;
+    }
+    let x = origin.x + (screen.width.saturating_sub(frame_w) / 2) as i32;
+    let y = origin.y + (screen.height.saturating_sub(frame_h) * 2 / 5) as i32;
+    tracing::debug!(?screen, ?frame, frame_w, frame_h, x, y, "fit to screen");
+    w.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
+}
+
+/// A short message at the bottom of the window that fades after a few seconds.
+fn install_toast(ui: &AppWindow) {
+    let timer = Rc::new(Timer::default());
+    let weak = ui.as_weak();
+    ui.on_show_toast(move |text| {
+        let Some(ui) = weak.upgrade() else { return };
+        ui.set_toast(text);
+        ui.set_toast_visible(true);
+        let weak = weak.clone();
+        timer.start(
+            TimerMode::SingleShot,
+            Duration::from_millis(3200),
+            move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_toast_visible(false);
+                }
+            },
+        );
+    });
+}
+
+/// Files dragged from Explorer onto the window are imported. winit delivers one
+/// event per file, so collect them briefly and import them as one batch.
+fn install_drag_and_drop(ui: &AppWindow, paths: &AppPaths) {
+    let pending: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
+    let batch_timer = Rc::new(Timer::default());
+    let weak = ui.as_weak();
+    let paths = paths.clone();
+
+    ui.window().on_winit_window_event(move |_window, event| {
+        let Some(ui) = weak.upgrade() else {
+            return EventResult::Propagate;
+        };
+        match event {
+            winit::event::WindowEvent::HoveredFile(_) => ui.set_drop_active(true),
+            winit::event::WindowEvent::HoveredFileCancelled => ui.set_drop_active(false),
+            winit::event::WindowEvent::DroppedFile(path) => {
+                ui.set_drop_active(false);
+                pending.borrow_mut().push(path.clone());
+                let pending = pending.clone();
+                let weak = weak.clone();
+                let paths = paths.clone();
+                batch_timer.start(
+                    TimerMode::SingleShot,
+                    Duration::from_millis(150),
+                    move || {
+                        let files = std::mem::take(&mut *pending.borrow_mut());
+                        tracing::info!(count = files.len(), "files dropped");
+                        library_ui::import_in_background(weak.clone(), paths.clone(), files);
+                    },
+                );
+            }
+            _ => {}
+        }
+        EventResult::Propagate
+    });
+}
+
+fn greeting(hour: u32) -> &'static str {
+    match hour {
+        5..=11 => "Good morning",
+        12..=17 => "Good afternoon",
+        _ => "Good evening",
+    }
+}
+
+fn to_ui_theme(mode: CoreTheme) -> ThemeMode {
+    match mode {
+        CoreTheme::Auto => ThemeMode::Auto,
+        CoreTheme::Original => ThemeMode::Original,
+        CoreTheme::Paper => ThemeMode::Paper,
+        CoreTheme::Night => ThemeMode::Night,
+    }
+}
+
+fn from_ui_theme(mode: ThemeMode) -> CoreTheme {
+    match mode {
+        ThemeMode::Auto => CoreTheme::Auto,
+        ThemeMode::Original => CoreTheme::Original,
+        ThemeMode::Paper => CoreTheme::Paper,
+        ThemeMode::Night => CoreTheme::Night,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn greeting_by_hour() {
+        assert_eq!(greeting(8), "Good morning");
+        assert_eq!(greeting(14), "Good afternoon");
+        assert_eq!(greeting(22), "Good evening");
+        assert_eq!(greeting(2), "Good evening");
+    }
+
+    #[test]
+    fn theme_mapping_round_trips() {
+        for m in [
+            CoreTheme::Auto,
+            CoreTheme::Original,
+            CoreTheme::Paper,
+            CoreTheme::Night,
+        ] {
+            assert_eq!(from_ui_theme(to_ui_theme(m)), m);
+        }
+    }
+}

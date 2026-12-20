@@ -1,0 +1,13 @@
+[package]
+name = "livre-render"
+description = "GPU rendering: page rasterization, texture cache, slide and page-curl shaders. (M2/M6)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

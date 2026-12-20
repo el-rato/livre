@@ -1,0 +1,13 @@
+[package]
+name = "livre-pdf"
+description = "PDF backends behind a PdfBackend trait: hayro (pure Rust) first, PDFium fallback. (M3)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

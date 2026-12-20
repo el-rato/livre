@@ -1,0 +1,13 @@
+[package]
+name = "livre-layout"
+description = "Book layout engine: HTML + CSS subset -> styled boxes -> lines (parley) -> paginated pages. (M2)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

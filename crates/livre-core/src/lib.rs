@@ -1,0 +1,15 @@
+//! Livre core: domain types, settings, app paths, the book library and its
+//! database. Knows nothing about the UI.
+
+pub mod db;
+pub mod library;
+pub mod paths;
+pub mod settings;
+pub mod watch;
+
+pub use library::{
+    Book, Format, ImportOutcome, Library, LibraryError, Query, Sort, Source, scan_folder,
+};
+pub use paths::AppPaths;
+pub use settings::{Settings, ThemeMode};
+pub use watch::FolderWatcher;

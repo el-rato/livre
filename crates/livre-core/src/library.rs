@@ -1,0 +1,840 @@
+//! The book library: importing, indexing watched folders, metadata, covers, queries.
+//!
+//! One `Library` owns one SQLite connection. It is `Send` but not `Sync`: the UI
+//! thread keeps one, and each background worker opens its own (WAL mode).
+
+use std::fs;
+use std::io::{self, BufReader};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{Connection, OptionalExtension, Row, params};
+
+use crate::AppPaths;
+use crate::db;
+
+#[derive(Debug, thiserror::Error)]
+pub enum LibraryError {
+    #[error("database error: {0}")]
+    Db(#[from] rusqlite::Error),
+    #[error("io error on {path}: {source}")]
+    Io { path: PathBuf, source: io::Error },
+    #[error("unsupported file type: {0}")]
+    Unsupported(PathBuf),
+}
+
+fn io_err(path: &Path) -> impl FnOnce(io::Error) -> LibraryError + '_ {
+    move |source| LibraryError::Io {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+pub type Result<T> = std::result::Result<T, LibraryError>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Epub,
+    Pdf,
+}
+
+impl Format {
+    pub fn from_path(path: &Path) -> Option<Self> {
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        match ext.as_str() {
+            "epub" => Some(Self::Epub),
+            "pdf" => Some(Self::Pdf),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Epub => "epub",
+            Self::Pdf => "pdf",
+        }
+    }
+
+    fn parse(s: &str) -> Self {
+        if s == "pdf" { Self::Pdf } else { Self::Epub }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// Copied into Livre's own library folder.
+    Import,
+    /// Indexed in place inside a watched folder.
+    Watch,
+}
+
+impl Source {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Import => "import",
+            Self::Watch => "watch",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Book {
+    pub id: i64,
+    pub hash: String,
+    pub format: Format,
+    pub title: String,
+    pub author: String,
+    pub file_path: PathBuf,
+    pub source: Source,
+    pub cover_path: Option<PathBuf>,
+    pub added_at: i64,
+    pub last_opened_at: Option<i64>,
+    pub progress: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ImportOutcome {
+    Added(Book),
+    /// Same content already in the library.
+    Duplicate(i64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Sort {
+    /// Last opened, else date added; newest first.
+    #[default]
+    Recent,
+    Title,
+    Author,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Query {
+    pub search: String,
+    pub sort: Sort,
+    pub format: Option<Format>,
+}
+
+const BOOK_COLUMNS: &str = "id, hash, format, title, author, file_path, source, cover_path, \
+                            added_at, last_opened_at, progress";
+
+fn book_from_row(r: &Row<'_>) -> rusqlite::Result<Book> {
+    Ok(Book {
+        id: r.get(0)?,
+        hash: r.get(1)?,
+        format: Format::parse(&r.get::<_, String>(2)?),
+        title: r.get(3)?,
+        author: r.get(4)?,
+        file_path: PathBuf::from(r.get::<_, String>(5)?),
+        source: if r.get::<_, String>(6)? == "watch" {
+            Source::Watch
+        } else {
+            Source::Import
+        },
+        cover_path: r.get::<_, Option<String>>(7)?.map(PathBuf::from),
+        added_at: r.get(8)?,
+        last_opened_at: r.get(9)?,
+        progress: r.get(10)?,
+    })
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+pub struct Library {
+    conn: Connection,
+    paths: AppPaths,
+}
+
+impl Library {
+    pub fn open(paths: &AppPaths) -> Result<Self> {
+        Ok(Self {
+            conn: db::open(&paths.database_file())?,
+            paths: paths.clone(),
+        })
+    }
+
+    /// Copy a book into the library folder and add it.
+    pub fn import(&self, src: &Path) -> Result<ImportOutcome> {
+        self.add(src, Source::Import)
+    }
+
+    /// Add a book that lives in a watched folder, leaving it where it is.
+    /// Cheap when the file is already indexed and unchanged.
+    pub fn index_in_place(&self, src: &Path) -> Result<ImportOutcome> {
+        self.add(src, Source::Watch)
+    }
+
+    fn add(&self, src: &Path, source: Source) -> Result<ImportOutcome> {
+        let format = Format::from_path(src).ok_or_else(|| LibraryError::Unsupported(src.into()))?;
+        let (size, mtime) = file_stamp(src)?;
+        let src_str = src.to_string_lossy();
+
+        if source == Source::Watch {
+            let known: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT id FROM books WHERE file_path = ?1 AND file_size = ?2 AND file_mtime = ?3",
+                    params![src_str, size, mtime],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(id) = known {
+                return Ok(ImportOutcome::Duplicate(id));
+            }
+        }
+
+        let hash = hash_file(src)?;
+        let existing: Option<(i64, String, String)> = self
+            .conn
+            .query_row(
+                "SELECT id, source, file_path FROM books WHERE hash = ?1",
+                [&hash],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        if let Some((id, existing_source, existing_path)) = existing {
+            // A watched file that moved or was touched: follow it.
+            if source == Source::Watch
+                && existing_source == "watch"
+                && (existing_path != src_str || !Path::new(&existing_path).exists())
+            {
+                self.conn.execute(
+                    "UPDATE books SET file_path = ?2, file_size = ?3, file_mtime = ?4 WHERE id = ?1",
+                    params![id, src_str, size, mtime],
+                )?;
+            }
+            return Ok(ImportOutcome::Duplicate(id));
+        }
+
+        let meta = extract_metadata(format, src);
+        let title = meta
+            .title
+            .clone()
+            .unwrap_or_else(|| title_from_file_name(src));
+        let author = meta.authors.join(", ");
+
+        let file_path = match source {
+            Source::Import => self.copy_into_library(src, &title, &author, format)?,
+            Source::Watch => src.to_path_buf(),
+        };
+        let cover_path = meta.cover.and_then(|bytes| self.save_cover(&hash, &bytes));
+        let added_at = now();
+
+        self.conn.execute(
+            "INSERT INTO books (hash, format, title, author, file_path, file_size, file_mtime, \
+             source, cover_path, added_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                hash,
+                format.as_str(),
+                title,
+                author,
+                file_path.to_string_lossy(),
+                size,
+                mtime,
+                source.as_str(),
+                cover_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned()),
+                added_at,
+            ],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        tracing::info!(id, %title, ?source, "book added");
+
+        Ok(ImportOutcome::Added(Book {
+            id,
+            hash,
+            format,
+            title,
+            author,
+            file_path,
+            source,
+            cover_path,
+            added_at,
+            last_opened_at: None,
+            progress: 0.0,
+        }))
+    }
+
+    fn copy_into_library(
+        &self,
+        src: &Path,
+        title: &str,
+        author: &str,
+        format: Format,
+    ) -> Result<PathBuf> {
+        let author_dir = sanitize_component(if author.is_empty() {
+            "Unknown Author"
+        } else {
+            author
+        });
+        let dir = self.paths.library().join(author_dir);
+        fs::create_dir_all(&dir).map_err(io_err(&dir))?;
+
+        let stem = sanitize_component(title);
+        let ext = format.as_str();
+        let mut dest = dir.join(format!("{stem}.{ext}"));
+        let mut n = 2;
+        while dest.exists() {
+            dest = dir.join(format!("{stem} ({n}).{ext}"));
+            n += 1;
+        }
+        fs::copy(src, &dest).map_err(io_err(&dest))?;
+        Ok(dest)
+    }
+
+    /// Decode, shrink and store a cover thumbnail. Failures are logged, not fatal.
+    fn save_cover(&self, hash: &str, bytes: &[u8]) -> Option<PathBuf> {
+        let result = (|| -> std::result::Result<PathBuf, Box<dyn std::error::Error>> {
+            let img = image::load_from_memory(bytes)?;
+            let thumb = img.thumbnail(480, 720).to_rgb8();
+            let path = self.paths.covers().join(format!("{hash}.jpg"));
+            let file = fs::File::create(&path)?;
+            let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(file, 88);
+            encoder.encode_image(&thumb)?;
+            Ok(path)
+        })();
+        result
+            .inspect_err(|err| tracing::warn!(%err, hash, "could not save cover"))
+            .ok()
+    }
+
+    pub fn get(&self, id: i64) -> Result<Option<Book>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("SELECT {BOOK_COLUMNS} FROM books WHERE id = ?1"),
+                [id],
+                book_from_row,
+            )
+            .optional()?)
+    }
+
+    pub fn list(&self, query: &Query) -> Result<Vec<Book>> {
+        let order = match query.sort {
+            Sort::Recent => "COALESCE(last_opened_at, added_at) DESC, id DESC",
+            Sort::Title => "title COLLATE NOCASE, author COLLATE NOCASE",
+            Sort::Author => "author = '', author COLLATE NOCASE, title COLLATE NOCASE",
+        };
+        let pattern = format!("%{}%", escape_like(query.search.trim()));
+        let format = query.format.map(Format::as_str);
+        let sql = format!(
+            "SELECT {BOOK_COLUMNS} FROM books \
+             WHERE (?1 IS NULL OR format = ?1) \
+               AND (title LIKE ?2 ESCAPE '\\' OR author LIKE ?2 ESCAPE '\\') \
+             ORDER BY {order}"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![format, pattern], book_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn recently_added(&self, limit: usize) -> Result<Vec<Book>> {
+        self.select_where("1 ORDER BY added_at DESC, id DESC", limit)
+    }
+
+    pub fn continue_reading(&self, limit: usize) -> Result<Vec<Book>> {
+        self.select_where(
+            "last_opened_at IS NOT NULL AND finished_at IS NULL ORDER BY last_opened_at DESC",
+            limit,
+        )
+    }
+
+    fn select_where(&self, clause: &str, limit: usize) -> Result<Vec<Book>> {
+        let sql = format!("SELECT {BOOK_COLUMNS} FROM books WHERE {clause} LIMIT ?1");
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([limit as i64], book_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn count(&self) -> Result<usize> {
+        Ok(self
+            .conn
+            .query_row("SELECT COUNT(*) FROM books", [], |r| r.get::<_, i64>(0))?
+            as usize)
+    }
+
+    pub fn mark_opened(&self, id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE books SET last_opened_at = ?2 WHERE id = ?1",
+            params![id, now()],
+        )?;
+        Ok(())
+    }
+
+    /// Forget watched books whose file is gone. Returns how many were removed.
+    pub fn prune_missing(&self) -> Result<usize> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, file_path FROM books WHERE source = 'watch'")?;
+        let gone: Vec<i64> = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .filter_map(|r| r.ok())
+            .filter(|(_, path)| !Path::new(path).exists())
+            .map(|(id, _)| id)
+            .collect();
+        for id in &gone {
+            self.delete_row(*id)?;
+        }
+        Ok(gone.len())
+    }
+
+    fn delete_row(&self, id: i64) -> Result<()> {
+        let cover: Option<Option<String>> = self
+            .conn
+            .query_row("SELECT cover_path FROM books WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        self.conn.execute("DELETE FROM books WHERE id = ?1", [id])?;
+        if let Some(Some(cover)) = cover {
+            let _ = fs::remove_file(cover);
+        }
+        Ok(())
+    }
+
+    pub fn watched_folders(&self) -> Result<Vec<PathBuf>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path FROM watched_folders ORDER BY path COLLATE NOCASE")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .map(PathBuf::from)
+            .collect())
+    }
+
+    /// Returns false if the folder was already watched.
+    pub fn add_watched_folder(&self, path: &Path) -> Result<bool> {
+        let n = self.conn.execute(
+            "INSERT OR IGNORE INTO watched_folders (path) VALUES (?1)",
+            [path.to_string_lossy()],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Stop watching a folder and forget the books that were indexed from it.
+    pub fn remove_watched_folder(&self, path: &Path) -> Result<usize> {
+        self.conn.execute(
+            "DELETE FROM watched_folders WHERE path = ?1",
+            [path.to_string_lossy()],
+        )?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, file_path FROM books WHERE source = 'watch'")?;
+        let inside: Vec<i64> = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .filter_map(|r| r.ok())
+            .filter(|(_, p)| Path::new(p).starts_with(path))
+            .map(|(id, _)| id)
+            .collect();
+        for id in &inside {
+            self.delete_row(*id)?;
+        }
+        Ok(inside.len())
+    }
+}
+
+/// All EPUB and PDF files under `dir`, recursively (hidden folders skipped).
+pub fn scan_folder(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&d) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(ft) = entry.file_type() else { continue };
+            let hidden = entry.file_name().to_string_lossy().starts_with('.');
+            if ft.is_dir() && !hidden {
+                stack.push(path);
+            } else if ft.is_file() && Format::from_path(&path).is_some() {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[derive(Default)]
+struct Extracted {
+    title: Option<String>,
+    authors: Vec<String>,
+    cover: Option<Vec<u8>>,
+}
+
+fn extract_metadata(format: Format, path: &Path) -> Extracted {
+    match format {
+        Format::Epub => match livre_epub::read_metadata(path) {
+            Ok(m) => Extracted {
+                title: m.title,
+                authors: m.authors,
+                cover: m.cover.map(|c| c.data),
+            },
+            Err(err) => {
+                tracing::warn!(?path, %err, "could not read EPUB metadata");
+                Extracted::default()
+            }
+        },
+        // PDF metadata and first-page covers arrive with the PDF engine (M3).
+        Format::Pdf => Extracted::default(),
+    }
+}
+
+fn file_stamp(path: &Path) -> Result<(i64, i64)> {
+    let meta = fs::metadata(path).map_err(io_err(path))?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    Ok((meta.len() as i64, mtime))
+}
+
+fn hash_file(path: &Path) -> Result<String> {
+    let file = fs::File::open(path).map_err(io_err(path))?;
+    let mut hasher = blake3::Hasher::new();
+    hasher
+        .update_reader(BufReader::new(file))
+        .map_err(io_err(path))?;
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
+/// "the_great-gatsby" → "The Great Gatsby"
+fn title_from_file_name(path: &Path) -> String {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let words: Vec<String> = stem
+        .split(['_', '-', ' ', '.'])
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut c = w.chars();
+            match c.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + c.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect();
+    if words.is_empty() {
+        "Untitled".into()
+    } else {
+        words.join(" ")
+    }
+}
+
+/// Make a string safe as one Windows path component, and keep it short.
+fn sanitize_component(name: &str) -> String {
+    const RESERVED: &[&str] = &[
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    let cleaned: String = name
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    let mut s: String = cleaned
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(80)
+        .collect();
+    s = s.trim_end_matches(['.', ' ']).to_string();
+    if s.is_empty() {
+        s = "Untitled".into();
+    }
+    if RESERVED.contains(&s.to_ascii_uppercase().as_str()) {
+        s.push('_');
+    }
+    s
+}
+
+fn escape_like(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Cursor, Write};
+
+    fn library() -> (tempfile::TempDir, Library) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::at(dir.path().join("data")).unwrap();
+        let lib = Library::open(&paths).unwrap();
+        (dir, lib)
+    }
+
+    fn png_bytes() -> Vec<u8> {
+        let img = image::RgbImage::from_pixel(20, 30, image::Rgb([200, 80, 40]));
+        let mut out = Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    fn write_epub(path: &Path, title: &str, author: &str, with_cover: bool) {
+        let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("META-INF/container.xml", opts).unwrap();
+        zip.write_all(
+            br#"<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>"#,
+        )
+        .unwrap();
+        let cover_item = if with_cover {
+            r#"<item id="c" href="cover.png" media-type="image/png" properties="cover-image"/>"#
+        } else {
+            ""
+        };
+        zip.start_file("content.opf", opts).unwrap();
+        write!(
+            zip,
+            r#"<package xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>{title}</dc:title><dc:creator>{author}</dc:creator></metadata><manifest>{cover_item}</manifest></package>"#
+        )
+        .unwrap();
+        if with_cover {
+            zip.start_file("cover.png", opts).unwrap();
+            zip.write_all(&png_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn import_copies_extracts_metadata_and_cover() {
+        let (dir, lib) = library();
+        let src = dir.path().join("whatever.epub");
+        write_epub(&src, "Emma", "Jane Austen", true);
+
+        let ImportOutcome::Added(book) = lib.import(&src).unwrap() else {
+            panic!("expected Added")
+        };
+        assert_eq!(book.title, "Emma");
+        assert_eq!(book.author, "Jane Austen");
+        assert_eq!(book.source, Source::Import);
+        assert!(book.file_path.ends_with("Jane Austen/Emma.epub"));
+        assert!(book.file_path.exists());
+        assert!(book.cover_path.as_ref().unwrap().exists());
+        assert_eq!(lib.count().unwrap(), 1);
+    }
+
+    #[test]
+    fn same_content_is_a_duplicate() {
+        let (dir, lib) = library();
+        let a = dir.path().join("a.epub");
+        write_epub(&a, "Emma", "Jane Austen", false);
+        let b = dir.path().join("copy of a.epub");
+        fs::copy(&a, &b).unwrap();
+
+        let ImportOutcome::Added(book) = lib.import(&a).unwrap() else {
+            panic!()
+        };
+        assert_eq!(lib.import(&b).unwrap(), ImportOutcome::Duplicate(book.id));
+        assert_eq!(lib.count().unwrap(), 1);
+    }
+
+    #[test]
+    fn same_title_gets_a_numbered_file_name() {
+        let (dir, lib) = library();
+        let a = dir.path().join("a.epub");
+        let b = dir.path().join("b.epub");
+        write_epub(&a, "Emma", "Jane Austen", false);
+        write_epub(&b, "Emma", "Jane Austen", true); // different bytes
+        lib.import(&a).unwrap();
+        let ImportOutcome::Added(second) = lib.import(&b).unwrap() else {
+            panic!()
+        };
+        assert!(second.file_path.ends_with("Jane Austen/Emma (2).epub"));
+    }
+
+    #[test]
+    fn pdf_and_broken_epub_fall_back_to_file_name() {
+        let (dir, lib) = library();
+        let pdf = dir.path().join("the_art-of_war.pdf");
+        fs::write(&pdf, b"%PDF-1.4 fake").unwrap();
+        let broken = dir.path().join("broken book.epub");
+        fs::write(&broken, b"not a zip").unwrap();
+
+        let ImportOutcome::Added(p) = lib.import(&pdf).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            (p.title.as_str(), p.format),
+            ("The Art Of War", Format::Pdf)
+        );
+        let ImportOutcome::Added(e) = lib.import(&broken).unwrap() else {
+            panic!()
+        };
+        assert_eq!(e.title, "Broken Book");
+        assert!(e.cover_path.is_none());
+    }
+
+    #[test]
+    fn unsupported_extension_is_rejected() {
+        let (dir, lib) = library();
+        let txt = dir.path().join("notes.txt");
+        fs::write(&txt, b"hi").unwrap();
+        assert!(matches!(
+            lib.import(&txt),
+            Err(LibraryError::Unsupported(_))
+        ));
+    }
+
+    #[test]
+    fn watched_files_are_indexed_in_place_and_pruned() {
+        let (dir, lib) = library();
+        let folder = dir.path().join("Books");
+        fs::create_dir_all(folder.join("sub")).unwrap();
+        let f = folder.join("sub/Dune.epub");
+        write_epub(&f, "Dune", "Frank Herbert", false);
+        fs::write(folder.join("readme.txt"), b"x").unwrap();
+
+        lib.add_watched_folder(&folder).unwrap();
+        assert!(!lib.add_watched_folder(&folder).unwrap());
+        let files = scan_folder(&folder);
+        assert_eq!(files, vec![f.clone()]);
+
+        let ImportOutcome::Added(book) = lib.index_in_place(&f).unwrap() else {
+            panic!()
+        };
+        assert_eq!(book.file_path, f);
+        // Unchanged file: fast path, no rehash.
+        assert_eq!(
+            lib.index_in_place(&f).unwrap(),
+            ImportOutcome::Duplicate(book.id)
+        );
+
+        // Moved: path follows.
+        let moved = folder.join("Dune moved.epub");
+        fs::rename(&f, &moved).unwrap();
+        lib.index_in_place(&moved).unwrap();
+        assert_eq!(lib.get(book.id).unwrap().unwrap().file_path, moved);
+
+        fs::remove_file(&moved).unwrap();
+        assert_eq!(lib.prune_missing().unwrap(), 1);
+        assert_eq!(lib.count().unwrap(), 0);
+    }
+
+    #[test]
+    fn removing_a_watched_folder_forgets_its_books() {
+        let (dir, lib) = library();
+        let folder = dir.path().join("W");
+        fs::create_dir_all(&folder).unwrap();
+        let f = folder.join("x.epub");
+        write_epub(&f, "X", "Y", false);
+        lib.add_watched_folder(&folder).unwrap();
+        lib.index_in_place(&f).unwrap();
+        assert_eq!(lib.remove_watched_folder(&folder).unwrap(), 1);
+        assert!(lib.watched_folders().unwrap().is_empty());
+        assert!(f.exists(), "the user's file must never be deleted");
+    }
+
+    #[test]
+    fn list_filters_sorts_and_searches() {
+        let (dir, lib) = library();
+        for (file, title, author) in [
+            ("1.epub", "Middlemarch", "George Eliot"),
+            ("2.epub", "Anna Karenina", "Leo Tolstoy"),
+            ("3.epub", "Bleak House", "Charles Dickens"),
+        ] {
+            let p = dir.path().join(file);
+            write_epub(&p, title, author, false);
+            lib.import(&p).unwrap();
+        }
+        let pdf = dir.path().join("manual_100%.pdf");
+        fs::write(&pdf, b"%PDF").unwrap();
+        lib.import(&pdf).unwrap();
+
+        let titles = |q: Query| -> Vec<String> {
+            lib.list(&q).unwrap().into_iter().map(|b| b.title).collect()
+        };
+        assert_eq!(
+            titles(Query {
+                sort: Sort::Title,
+                ..Default::default()
+            }),
+            ["Anna Karenina", "Bleak House", "Manual 100%", "Middlemarch"]
+        );
+        assert_eq!(
+            titles(Query {
+                sort: Sort::Author,
+                format: Some(Format::Epub),
+                ..Default::default()
+            }),
+            ["Bleak House", "Middlemarch", "Anna Karenina"]
+        );
+        assert_eq!(
+            titles(Query {
+                search: "tolst".into(),
+                ..Default::default()
+            }),
+            ["Anna Karenina"]
+        );
+        // LIKE wildcards in the search box are literal.
+        assert_eq!(
+            titles(Query {
+                search: "100%".into(),
+                ..Default::default()
+            }),
+            ["Manual 100%"]
+        );
+        assert!(
+            titles(Query {
+                search: "%".into(),
+                format: Some(Format::Epub),
+                ..Default::default()
+            })
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn opening_moves_a_book_to_continue_reading() {
+        let (dir, lib) = library();
+        let p = dir.path().join("a.epub");
+        write_epub(&p, "A", "B", false);
+        let ImportOutcome::Added(book) = lib.import(&p).unwrap() else {
+            panic!()
+        };
+        assert!(lib.continue_reading(10).unwrap().is_empty());
+        lib.mark_opened(book.id).unwrap();
+        assert_eq!(lib.continue_reading(10).unwrap()[0].id, book.id);
+        assert_eq!(lib.recently_added(10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn sanitizes_windows_names() {
+        assert_eq!(
+            sanitize_component("What? A: \"Story\"."),
+            "What_ A_ _Story_"
+        );
+        assert_eq!(sanitize_component("con"), "con_");
+        assert_eq!(sanitize_component("   "), "Untitled");
+        assert_eq!(sanitize_component(&"x".repeat(200)).len(), 80);
+    }
+
+    #[test]
+    fn titles_from_file_names() {
+        assert_eq!(
+            title_from_file_name(Path::new("the_great-gatsby.epub")),
+            "The Great Gatsby"
+        );
+        assert_eq!(title_from_file_name(Path::new("___.pdf")), "Untitled");
+    }
+}

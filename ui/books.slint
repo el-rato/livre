@@ -1,0 +1,195 @@
+import { Theme } from "theme.slint";
+
+export struct BookItem {
+    id: int,
+    title: string,
+    author: string,
+    format: string,
+    cover: image,
+    has-cover: bool,
+    tint: color,
+    progress: float,
+    is-new: bool,
+}
+
+// The book itself: a real cover, or a generated typographic one.
+export component BookCover inherits Rectangle {
+    in property <BookItem> book;
+    in property <bool> lifted;
+    in property <length> title-size: 16px;
+
+    border-radius: 4px;
+    background: book.tint;
+    drop-shadow-blur: lifted ? 20px : 8px;
+    drop-shadow-offset-y: lifted ? 10px : 3px;
+    drop-shadow-color: lifted ? #00000052 : #00000038;
+    animate drop-shadow-blur, drop-shadow-offset-y, drop-shadow-color { duration: Theme.fast; easing: ease-out; }
+
+    Rectangle {
+        border-radius: parent.border-radius;
+        clip: true;
+
+        if root.book.has-cover: Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.book.cover;
+            image-fit: cover;
+        }
+
+        if !root.book.has-cover: VerticalLayout {
+            padding: parent.width * 0.1;
+            padding-top: parent.width * 0.14;
+            spacing: 8px;
+            Text {
+                text: root.book.title;
+                font-family: Theme.serif;
+                font-size: root.title-size;
+                font-weight: 600;
+                color: #fffaf0;
+                wrap: word-wrap;
+                overflow: elide;
+                vertical-stretch: 1;
+            }
+            Rectangle {
+                height: 1px;
+                width: 32px;
+                background: #fffaf088;
+            }
+            Text {
+                text: root.book.author == "" ? root.book.format == "pdf" ? "PDF" : "" : root.book.author;
+                font-family: Theme.serif;
+                font-size: root.title-size * 0.72;
+                color: #fffaf0cc;
+                wrap: word-wrap;
+                overflow: elide;
+                height: root.title-size * 2.2;
+            }
+        }
+
+        // Spine: a soft fold near the left edge sells "book" over "picture".
+        Rectangle {
+            x: 0;
+            width: 10px;
+            background: @linear-gradient(90deg, #00000030 0%, #ffffff26 35%, #00000000 100%);
+        }
+    }
+}
+
+// Cover + title + author + status, for grids and rows.
+export component BookCard inherits Rectangle {
+    in property <BookItem> book;
+    in property <length> cover-width: 150px;
+    callback open(int);
+
+    property <length> max-cover-height: cover-width * 1.5;
+    property <length> cover-height: book.has-cover && book.cover.width > 0
+        ? min(max-cover-height, cover-width * book.cover.height / book.cover.width)
+        : max-cover-height;
+
+    width: cover-width;
+    height: max-cover-height + 56px;
+
+    BookCover {
+        book: root.book;
+        lifted: touch.has-hover;
+        x: 0;
+        // Covers sit on a shared baseline, like books on a shelf.
+        y: root.max-cover-height - root.cover-height + (touch.has-hover ? -5px : 0px);
+        animate y { duration: Theme.fast; easing: ease-out; }
+        width: root.cover-width;
+        height: root.cover-height;
+        title-size: root.cover-width / 9.5;
+    }
+
+    VerticalLayout {
+        x: 0;
+        y: root.max-cover-height + 10px;
+        width: root.cover-width;
+        height: 40px;
+        alignment: start;
+        spacing: 2px;
+        Text {
+            text: root.book.title;
+            font-size: 13px;
+            font-weight: 600;
+            color: Theme.text;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                text: root.book.author == "" ? root.book.format == "pdf" ? "PDF" : "Unknown author" : root.book.author;
+                font-size: 12px;
+                color: Theme.text-secondary;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            if root.book.is-new: Rectangle {
+                width: new-label.preferred-width + 10px;
+                height: 16px;
+                border-radius: 8px;
+                background: Theme.accent-soft;
+                new-label := Text {
+                    text: "NEW";
+                    font-size: 9px;
+                    font-weight: 700;
+                    color: Theme.accent;
+                }
+            }
+            if root.book.progress > 0: Text {
+                text: Math.round(root.book.progress * 100) + "%";
+                font-size: 12px;
+                color: Theme.text-secondary;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open(root.book.id); }
+    }
+}
+
+// A wrapping, scrolling grid of books.
+export component BookGrid inherits Flickable {
+    in property <[BookItem]> books;
+    in property <length> card-width: 150px;
+    callback open(int);
+
+    property <length> gap-x: 32px;
+    property <length> gap-y: 28px;
+    property <length> card-height: card-width * 1.5 + 56px;
+    property <int> columns: max(1, Math.floor((self.width + gap-x) / (card-width + gap-x)));
+    property <int> rows: Math.ceil(books.length / columns);
+
+    viewport-width: self.width;
+    viewport-height: rows * (card-height + gap-y) + 24px;
+
+    for book[i] in root.books: BookCard {
+        book: book;
+        cover-width: root.card-width;
+        x: Math.mod(i, root.columns) * (root.card-width + root.gap-x);
+        y: 8px + Math.floor(i / root.columns) * (root.card-height + root.gap-y);
+        open(id) => { root.open(id); }
+    }
+}
+
+// A single horizontal row of books (Home).
+export component BookRow inherits Flickable {
+    in property <[BookItem]> books;
+    in property <length> card-width: 128px;
+    callback open(int);
+
+    property <length> gap: 28px;
+    height: card-width * 1.5 + 56px + 16px;
+    viewport-height: self.height;
+    viewport-width: books.length * (card-width + gap);
+
+    for book[i] in root.books: BookCard {
+        book: book;
+        cover-width: root.card-width;
+        x: i * (root.card-width + root.gap);
+        y: 8px;
+        open(id) => { root.open(id); }
+    }
+}

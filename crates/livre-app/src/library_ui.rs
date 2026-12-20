@@ -1,0 +1,492 @@
+//! Connects the library (livre-core) to the window: models, background
+//! imports, watched folders and the file dialogs.
+//!
+//! The UI thread owns one `Library`. Background threads open their own and,
+//! when done, ask the UI thread to reload via `refresh-requested`.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use livre_core::{
+    AppPaths, Book, FolderWatcher, Format, ImportOutcome, Library, Query, Sort, scan_folder,
+};
+use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel, Weak};
+
+use crate::{AppWindow, BookItem};
+
+pub struct LibraryUi {
+    lib: Library,
+    paths: AppPaths,
+    covers: HashMap<PathBuf, Image>,
+    watcher: Option<FolderWatcher>,
+}
+
+pub type Shared = Rc<RefCell<LibraryUi>>;
+
+pub fn install(ui: &AppWindow, paths: &AppPaths) -> anyhow::Result<Shared> {
+    let state: Shared = Rc::new(RefCell::new(LibraryUi {
+        lib: Library::open(paths)?,
+        paths: paths.clone(),
+        covers: HashMap::new(),
+        watcher: None,
+    }));
+
+    state.borrow_mut().watcher = start_watcher(ui.as_weak(), paths);
+    refresh(ui, &state);
+
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_refresh_requested(move || {
+            if let Some(ui) = weak.upgrade() {
+                refresh(&ui, &state);
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_query_changed(move || {
+            if let Some(ui) = weak.upgrade() {
+                refresh_library_grid(&ui, &mut state.borrow_mut());
+            }
+        });
+    }
+    // Native dialogs run on their own thread (rfd's async API) so Livre's window
+    // keeps drawing and Explorer's folder listing isn't starved; one at a time.
+    let dialog_open = Rc::new(Cell::new(false));
+    {
+        let paths = paths.clone();
+        let weak = ui.as_weak();
+        let dialog_open = dialog_open.clone();
+        ui.on_add_books(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if dialog_open.replace(true) {
+                return;
+            }
+            let dialog = rfd::AsyncFileDialog::new()
+                .set_title("Add books to Livre")
+                .add_filter("Books", &["epub", "pdf"])
+                .set_parent(&ui.window().window_handle())
+                .pick_files();
+            let (weak, paths, dialog_open) = (weak.clone(), paths.clone(), dialog_open.clone());
+            spawn_dialog(async move {
+                let files = dialog.await;
+                dialog_open.set(false);
+                if let Some(files) = files {
+                    let files = files.into_iter().map(|f| f.path().to_path_buf()).collect();
+                    import_in_background(weak, paths, files);
+                }
+            });
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_open_book(move |id| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut s = state.borrow_mut();
+            match s.lib.get(id.into()) {
+                Ok(Some(book)) => {
+                    if let Err(err) = s.lib.mark_opened(book.id) {
+                        tracing::warn!(%err, "could not record opening");
+                    }
+                    tracing::info!(id = book.id, title = %book.title, "open book");
+                    let item = s.book_item(&book);
+                    ui.set_reader_book(item);
+                    ui.set_reader_open(true);
+                    drop(s);
+                    refresh(&ui, &state);
+                }
+                Ok(None) => tracing::warn!(id, "book not found"),
+                Err(err) => tracing::error!(%err, "could not load book"),
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        let dialog_open = dialog_open.clone();
+        ui.on_add_folder(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if dialog_open.replace(true) {
+                return;
+            }
+            let dialog = rfd::AsyncFileDialog::new()
+                .set_title("Choose a folder to watch")
+                .set_parent(&ui.window().window_handle())
+                .pick_folder();
+            let (state, weak, dialog_open) = (state.clone(), weak.clone(), dialog_open.clone());
+            spawn_dialog(async move {
+                let folder = dialog.await;
+                dialog_open.set(false);
+                let (Some(folder), Some(ui)) = (folder, weak.upgrade()) else {
+                    return;
+                };
+                add_watched_folder(&ui, &state, &weak, folder.path().to_path_buf());
+            });
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_remove_folder(move |path| {
+            let Some(ui) = weak.upgrade() else { return };
+            let folder = PathBuf::from(path.as_str());
+            let mut s = state.borrow_mut();
+            if let Some(w) = s.watcher.as_mut() {
+                w.unwatch(&folder);
+            }
+            match s.lib.remove_watched_folder(&folder) {
+                Ok(n) => tracing::info!(?folder, removed = n, "stopped watching folder"),
+                Err(err) => tracing::error!(%err, "could not remove watched folder"),
+            }
+            drop(s);
+            refresh(&ui, &state);
+        });
+    }
+
+    // Catch up with anything that changed in watched folders while Livre was closed.
+    let folders = state.borrow().lib.watched_folders().unwrap_or_default();
+    if !folders.is_empty() {
+        sync_watched_in_background(ui.as_weak(), paths.clone(), folders);
+    }
+
+    Ok(state)
+}
+
+impl LibraryUi {
+    fn cover(&mut self, path: &Path) -> Option<Image> {
+        if let Some(img) = self.covers.get(path) {
+            return Some(img.clone());
+        }
+        match Image::load_from_path(path) {
+            Ok(img) => {
+                self.covers.insert(path.to_path_buf(), img.clone());
+                Some(img)
+            }
+            Err(_) => {
+                tracing::warn!(?path, "could not load cover");
+                None
+            }
+        }
+    }
+
+    fn book_item(&mut self, book: &Book) -> BookItem {
+        let cover = book.cover_path.as_deref().and_then(|p| self.cover(p));
+        BookItem {
+            id: book.id as i32,
+            title: book.title.as_str().into(),
+            author: book.author.as_str().into(),
+            format: book.format.as_str().into(),
+            has_cover: cover.is_some(),
+            cover: cover.unwrap_or_default(),
+            tint: tint_for(&book.hash),
+            progress: book.progress as f32,
+            is_new: book.last_opened_at.is_none(),
+        }
+    }
+
+    fn items(&mut self, books: Vec<Book>) -> ModelRc<BookItem> {
+        let items: Vec<BookItem> = books.iter().map(|b| self.book_item(b)).collect();
+        ModelRc::new(VecModel::from(items))
+    }
+}
+
+fn refresh(ui: &AppWindow, state: &Shared) {
+    let mut s = state.borrow_mut();
+    let result = (|| -> livre_core::library::Result<()> {
+        ui.set_library_count(s.lib.count()? as i32);
+        let reading = s.lib.continue_reading(12)?;
+        let recent = s.lib.recently_added(16)?;
+        let pdfs = s.lib.list(&Query {
+            format: Some(Format::Pdf),
+            ..Default::default()
+        })?;
+        ui.set_reading_books(s.items(reading));
+        ui.set_recent_books(s.items(recent));
+        ui.set_pdf_books(s.items(pdfs));
+        let folders: Vec<SharedString> = s
+            .lib
+            .watched_folders()?
+            .iter()
+            .map(|p| p.to_string_lossy().as_ref().into())
+            .collect();
+        ui.set_watched_folders(ModelRc::new(VecModel::from(folders)));
+        Ok(())
+    })();
+    if let Err(err) = result {
+        tracing::error!(%err, "could not refresh library");
+    }
+    refresh_library_grid(ui, &mut s);
+}
+
+fn refresh_library_grid(ui: &AppWindow, s: &mut LibraryUi) {
+    let query = query_from_ui(ui);
+    match s.lib.list(&query) {
+        Ok(books) => {
+            let model = s.items(books);
+            ui.set_library_books(model);
+        }
+        Err(err) => tracing::error!(%err, "could not list books"),
+    }
+}
+
+fn query_from_ui(ui: &AppWindow) -> Query {
+    Query {
+        search: ui.get_search().to_string(),
+        sort: match ui.get_sort() {
+            1 => Sort::Title,
+            2 => Sort::Author,
+            _ => Sort::Recent,
+        },
+        format: match ui.get_filter() {
+            1 => Some(Format::Epub),
+            2 => Some(Format::Pdf),
+            _ => None,
+        },
+    }
+}
+
+/// Book-cloth colours for generated covers, picked by content hash so a book
+/// always keeps its colour.
+fn tint_for(hash: &str) -> slint::Color {
+    const CLOTH: [(u8, u8, u8); 10] = [
+        (0x2d, 0x40, 0x59), // navy
+        (0x2f, 0x5d, 0x50), // forest
+        (0x7a, 0x2e, 0x3a), // burgundy
+        (0x9a, 0x6b, 0x22), // ochre
+        (0x4a, 0x5a, 0x6a), // slate
+        (0x5b, 0x3a, 0x5e), // plum
+        (0x2a, 0x6f, 0x73), // teal
+        (0x9c, 0x4a, 0x2f), // rust
+        (0x3d, 0x4f, 0x2e), // moss
+        (0x6b, 0x4a, 0x3a), // leather
+    ];
+    let n = u8::from_str_radix(hash.get(..2).unwrap_or("0"), 16).unwrap_or(0) as usize;
+    let (r, g, b) = CLOTH[n % CLOTH.len()];
+    slint::Color::from_rgb_u8(r, g, b)
+}
+
+#[derive(Default)]
+struct Tally {
+    added: usize,
+    duplicates: usize,
+    failed: usize,
+}
+
+impl Tally {
+    fn record(&mut self, path: &Path, outcome: Result<ImportOutcome, livre_core::LibraryError>) {
+        match outcome {
+            Ok(ImportOutcome::Added(_)) => self.added += 1,
+            Ok(ImportOutcome::Duplicate(_)) => self.duplicates += 1,
+            Err(err) => {
+                tracing::warn!(?path, %err, "import failed");
+                self.failed += 1;
+            }
+        }
+    }
+
+    fn message(&self) -> String {
+        let mut parts = Vec::new();
+        match self.added {
+            0 => {}
+            1 => parts.push("Added 1 book".to_string()),
+            n => parts.push(format!("Added {n} books")),
+        }
+        match self.duplicates {
+            0 => {}
+            1 => parts.push("1 was already in your library".to_string()),
+            n => parts.push(format!("{n} were already in your library")),
+        }
+        match self.failed {
+            0 => {}
+            1 => parts.push("1 couldn't be added".to_string()),
+            n => parts.push(format!("{n} couldn't be added")),
+        }
+        if parts.is_empty() {
+            "No EPUB or PDF files found".into()
+        } else {
+            parts.join(" · ")
+        }
+    }
+}
+
+fn notify_ui(weak: Weak<AppWindow>, toast: Option<String>) {
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.invoke_refresh_requested();
+            if let Some(msg) = toast {
+                ui.invoke_show_toast(msg.into());
+            }
+        }
+    });
+}
+
+/// Run a dialog future on the UI thread's executor, logging if it can't start.
+fn spawn_dialog(fut: impl std::future::Future<Output = ()> + 'static) {
+    if let Err(err) = slint::spawn_local(fut) {
+        tracing::error!(%err, "could not show dialog");
+    }
+}
+
+fn add_watched_folder(
+    ui: &AppWindow,
+    state: &Rc<RefCell<LibraryUi>>,
+    weak: &Weak<AppWindow>,
+    folder: PathBuf,
+) {
+    let mut s = state.borrow_mut();
+    match s.lib.add_watched_folder(&folder) {
+        Ok(true) => {
+            if let Some(w) = s.watcher.as_mut()
+                && let Err(err) = w.watch(&folder)
+            {
+                tracing::warn!(%err, ?folder, "could not watch folder");
+            }
+            sync_watched_in_background(weak.clone(), s.paths.clone(), vec![folder]);
+        }
+        Ok(false) => ui.invoke_show_toast("That folder is already being watched".into()),
+        Err(err) => tracing::error!(%err, "could not add watched folder"),
+    }
+    drop(s);
+    refresh(ui, state);
+}
+
+/// Import files (and the books inside dropped folders) on a worker thread.
+pub fn import_in_background(weak: Weak<AppWindow>, paths: AppPaths, inputs: Vec<PathBuf>) {
+    std::thread::spawn(move || {
+        let lib = match Library::open(&paths) {
+            Ok(lib) => lib,
+            Err(err) => return tracing::error!(%err, "import: could not open library"),
+        };
+        let mut files = Vec::new();
+        for input in inputs {
+            if input.is_dir() {
+                files.extend(scan_folder(&input));
+            } else if Format::from_path(&input).is_some() {
+                files.push(input);
+            }
+        }
+        let mut tally = Tally::default();
+        for file in &files {
+            tally.record(file, lib.import(file));
+        }
+        tracing::info!(
+            added = tally.added,
+            dup = tally.duplicates,
+            failed = tally.failed,
+            "import done"
+        );
+        notify_ui(weak, Some(tally.message()));
+    });
+}
+
+/// Index watched folders in place and forget books whose files are gone.
+fn sync_watched_in_background(weak: Weak<AppWindow>, paths: AppPaths, folders: Vec<PathBuf>) {
+    std::thread::spawn(move || {
+        let lib = match Library::open(&paths) {
+            Ok(lib) => lib,
+            Err(err) => return tracing::error!(%err, "sync: could not open library"),
+        };
+        let mut tally = Tally::default();
+        for folder in &folders {
+            for file in scan_folder(folder) {
+                let outcome = lib.index_in_place(&file);
+                tally.record(&file, outcome);
+            }
+        }
+        let pruned = lib.prune_missing().unwrap_or(0);
+        tracing::info!(added = tally.added, pruned, "watched folders synced");
+        let toast = (tally.added > 0).then(|| match tally.added {
+            1 => "Found 1 new book in your folders".to_string(),
+            n => format!("Found {n} new books in your folders"),
+        });
+        notify_ui(weak, toast);
+    });
+}
+
+fn start_watcher(weak: Weak<AppWindow>, paths: &AppPaths) -> Option<FolderWatcher> {
+    let worker_paths = paths.clone();
+    let watcher = FolderWatcher::new(move |changed| {
+        // Runs on the watcher thread.
+        let lib = match Library::open(&worker_paths) {
+            Ok(lib) => lib,
+            Err(err) => return tracing::error!(%err, "watch: could not open library"),
+        };
+        let mut added = 0;
+        for path in changed {
+            let files = if path.is_dir() {
+                scan_folder(&path)
+            } else if path.is_file() {
+                vec![path]
+            } else {
+                continue; // gone: prune_missing below handles it
+            };
+            for file in files {
+                if let Ok(ImportOutcome::Added(_)) = lib.index_in_place(&file) {
+                    added += 1;
+                }
+            }
+        }
+        let pruned = lib.prune_missing().unwrap_or(0);
+        if added > 0 || pruned > 0 {
+            tracing::info!(added, pruned, "watched folder changed");
+            let toast = (added > 0).then(|| {
+                if added == 1 {
+                    "New book added".to_string()
+                } else {
+                    format!("{added} new books added")
+                }
+            });
+            notify_ui(weak.clone(), toast);
+        }
+    });
+
+    let mut watcher = match watcher {
+        Ok(w) => w,
+        Err(err) => {
+            tracing::error!(%err, "could not start folder watcher");
+            return None;
+        }
+    };
+    if let Ok(lib) = Library::open(paths) {
+        for folder in lib.watched_folders().unwrap_or_default() {
+            if let Err(err) = watcher.watch(&folder) {
+                tracing::warn!(%err, ?folder, "could not watch folder");
+            }
+        }
+    }
+    Some(watcher)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tint_is_stable_and_safe_for_short_hashes() {
+        assert_eq!(tint_for("ab12"), tint_for("ab99"));
+        let _ = tint_for("");
+        let _ = tint_for("zz");
+    }
+
+    #[test]
+    fn tally_messages() {
+        let t = Tally {
+            added: 3,
+            duplicates: 1,
+            failed: 0,
+        };
+        assert_eq!(t.message(), "Added 3 books · 1 was already in your library");
+        assert_eq!(Tally::default().message(), "No EPUB or PDF files found");
+        let t = Tally {
+            added: 1,
+            duplicates: 0,
+            failed: 2,
+        };
+        assert_eq!(t.message(), "Added 1 book · 2 couldn't be added");
+    }
+}

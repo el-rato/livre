@@ -1,0 +1,380 @@
+import { Theme, ThemeMode, Icons } from "theme.slint";
+import { EmptyState, GhostButton, PageHeader, PrimaryButton, SearchField, Segmented, ThemeSwatch } from "components.slint";
+import { BookCover, BookGrid, BookItem, BookRow } from "books.slint";
+
+export component HomePage inherits Rectangle {
+    in property <string> greeting;
+    in property <[BookItem]> reading-books;
+    in property <[BookItem]> recent-books;
+    callback browse-library;
+    callback open(int);
+
+    Flickable {
+        viewport-width: self.width;
+
+        VerticalLayout {
+            padding: 36px;
+            alignment: start;
+            spacing: 18px;
+
+            PageHeader {
+                title: "Home";
+                subtitle: root.greeting;
+            }
+
+            Text {
+                text: "Continue Reading";
+                font-size: 20px;
+                font-weight: 700;
+                color: Theme.text;
+            }
+
+            if root.reading-books.length > 0: BookRow {
+                books: root.reading-books;
+                card-width: 140px;
+                open(id) => { root.open(id); }
+            }
+
+            if root.reading-books.length == 0: Rectangle {
+                height: 220px;
+                border-radius: Theme.radius-large;
+                background: Theme.surface;
+
+                EmptyState {
+                    icon: Icons.book;
+                    title: "Nothing in progress";
+                    message: root.recent-books.length > 0
+                        ? "Open a book and it will wait for you here."
+                        : "Books you're reading will appear here, right where you left off.";
+                    PrimaryButton {
+                        text: "Browse Library";
+                        clicked => { root.browse-library(); }
+                    }
+                }
+            }
+
+            if root.recent-books.length > 0: Text {
+                text: "Recently Added";
+                font-size: 20px;
+                font-weight: 700;
+                color: Theme.text;
+            }
+            if root.recent-books.length > 0: BookRow {
+                books: root.recent-books;
+                card-width: 116px;
+                open(id) => { root.open(id); }
+            }
+        }
+    }
+}
+
+export component LibraryPage inherits Rectangle {
+    in property <[BookItem]> books;
+    in property <int> library-count;
+    in-out property <string> search;
+    in-out property <int> sort;
+    in-out property <int> filter;
+    callback add-books;
+    callback open(int);
+    callback query-changed();
+
+    VerticalLayout {
+        padding: 36px;
+        padding-bottom: 0px;
+        spacing: 18px;
+
+        PageHeader {
+            title: "Library";
+            subtitle: root.library-count == 0 ? "" : root.library-count == 1 ? "1 book" : root.library-count + " books";
+            PrimaryButton {
+                icon: Icons.add;
+                text: "Add Books";
+                clicked => { root.add-books(); }
+            }
+        }
+
+        if root.library-count > 0: HorizontalLayout {
+            spacing: 12px;
+            SearchField {
+                width: 280px;
+                placeholder: "Search title or author";
+                text <=> root.search;
+                edited => { root.query-changed(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Segmented {
+                options: ["All", "EPUB", "PDF"];
+                selected <=> root.filter;
+                changed => { root.query-changed(); }
+            }
+            Segmented {
+                options: ["Recent", "Title", "Author"];
+                selected <=> root.sort;
+                changed => { root.query-changed(); }
+            }
+        }
+
+        // Empty library: a big friendly drop zone.
+        if root.library-count == 0: Rectangle {
+            vertical-stretch: 1;
+            border-radius: Theme.radius-large;
+            border-width: 1.5px;
+            border-color: Theme.separator;
+            background: Theme.surface;
+
+            EmptyState {
+                icon: Icons.library;
+                title: "Your library is empty";
+                message: "Add EPUB or PDF books, or drag them onto this window.\nYou can also choose folders to watch in Settings.";
+                PrimaryButton {
+                    icon: Icons.add;
+                    text: "Add Books";
+                    clicked => { root.add-books(); }
+                }
+            }
+        }
+
+        if root.library-count > 0 && root.books.length == 0: EmptyState {
+            vertical-stretch: 1;
+            icon: Icons.search;
+            title: "No matches";
+            message: "Nothing in your library matches \"" + root.search + "\".";
+        }
+
+        if root.books.length > 0: BookGrid {
+            vertical-stretch: 1;
+            books: root.books;
+            open(id) => { root.open(id); }
+        }
+    }
+}
+
+export component PdfPage inherits Rectangle {
+    in property <[BookItem]> books;
+    callback add-books;
+    callback open(int);
+
+    VerticalLayout {
+        padding: 36px;
+        padding-bottom: 0px;
+        spacing: 18px;
+        PageHeader {
+            title: "PDFs";
+            subtitle: root.books.length == 0 ? "" : root.books.length == 1 ? "1 document" : root.books.length + " documents";
+        }
+        if root.books.length == 0: EmptyState {
+            vertical-stretch: 1;
+            icon: Icons.document;
+            title: "No PDFs yet";
+            message: "PDFs you add to your library will show up here.";
+            PrimaryButton {
+                icon: Icons.add;
+                text: "Add Books";
+                clicked => { root.add-books(); }
+            }
+        }
+        if root.books.length > 0: BookGrid {
+            vertical-stretch: 1;
+            books: root.books;
+            open(id) => { root.open(id); }
+        }
+    }
+}
+
+export component PlaceholderPage inherits Rectangle {
+    in property <string> title;
+    in property <string> icon;
+    in property <string> empty-title;
+    in property <string> empty-message;
+
+    VerticalLayout {
+        padding: 36px;
+        spacing: 24px;
+        PageHeader { title: root.title; }
+        EmptyState {
+            vertical-stretch: 1;
+            icon: root.icon;
+            title: root.empty-title;
+            message: root.empty-message;
+        }
+    }
+}
+
+component SectionTitle inherits Text {
+    font-size: 18px;
+    font-weight: 700;
+    color: Theme.text;
+}
+
+export component SettingsPage inherits Rectangle {
+    in property <[string]> watched-folders;
+    callback theme-selected(ThemeMode);
+    callback add-folder;
+    callback remove-folder(string);
+
+    Flickable {
+        viewport-width: self.width;
+
+        VerticalLayout {
+            padding: 36px;
+            alignment: start;
+            spacing: 16px;
+
+            PageHeader { title: "Settings"; }
+
+            SectionTitle { text: "Appearance"; }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 20px;
+                ThemeSwatch {
+                    label: "Auto";
+                    page: @linear-gradient(90deg, #ffffff 0%, #ffffff 50%, #1c1c1e 50%, #1c1c1e 100%);
+                    ink: #8e8e93;
+                    selected: Theme.mode == ThemeMode.auto;
+                    clicked => { Theme.mode = ThemeMode.auto; root.theme-selected(ThemeMode.auto); }
+                }
+                ThemeSwatch {
+                    label: "Original";
+                    page: #ffffff;
+                    ink: #1d1d1f;
+                    selected: Theme.mode == ThemeMode.original;
+                    clicked => { Theme.mode = ThemeMode.original; root.theme-selected(ThemeMode.original); }
+                }
+                ThemeSwatch {
+                    label: "Paper";
+                    page: #f8f1e3;
+                    ink: #3b2f20;
+                    selected: Theme.mode == ThemeMode.paper;
+                    clicked => { Theme.mode = ThemeMode.paper; root.theme-selected(ThemeMode.paper); }
+                }
+                ThemeSwatch {
+                    label: "Night";
+                    page: #1c1c1e;
+                    ink: #f2f2f7;
+                    selected: Theme.mode == ThemeMode.night;
+                    clicked => { Theme.mode = ThemeMode.night; root.theme-selected(ThemeMode.night); }
+                }
+            }
+            Text {
+                text: "Auto follows your Windows light or dark mode. More reading themes come with the reader.";
+                font-size: 13px;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+
+            Rectangle { height: 12px; }
+
+            SectionTitle { text: "Watched Folders"; }
+            Text {
+                text: "Livre adds every EPUB and PDF in these folders, keeps them where they are, and notices new ones as they arrive.";
+                font-size: 13px;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+
+            for folder in root.watched-folders: Rectangle {
+                height: 44px;
+                border-radius: Theme.radius;
+                background: Theme.surface;
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 6px;
+                    spacing: 12px;
+                    Text {
+                        text: Icons.folder;
+                        font-family: Theme.icon-font;
+                        font-size: 15px;
+                        color: Theme.accent;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: folder;
+                        font-size: 13px;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        GhostButton {
+                            text: "Remove";
+                            clicked => { root.remove-folder(folder); }
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: start;
+                PrimaryButton {
+                    icon: Icons.add;
+                    text: "Add Folder";
+                    clicked => { root.add-folder(); }
+                }
+            }
+        }
+    }
+}
+
+// Opening a book shows this until the reader lands in M2.
+export component ReaderPlaceholder inherits Rectangle {
+    in property <BookItem> book;
+    callback close;
+
+    background: Theme.background;
+
+    // Swallow clicks so the library underneath doesn't react.
+    TouchArea { }
+
+    VerticalLayout {
+        padding: 20px;
+        HorizontalLayout {
+            alignment: start;
+            GhostButton {
+                icon: Icons.back;
+                text: "Library";
+                clicked => { root.close(); }
+            }
+        }
+        VerticalLayout {
+            vertical-stretch: 1;
+            alignment: center;
+            spacing: 14px;
+            HorizontalLayout {
+                alignment: center;
+                BookCover {
+                    book: root.book;
+                    width: 220px;
+                    height: root.book.has-cover && root.book.cover.width > 0
+                        ? min(330px, 220px * root.book.cover.height / root.book.cover.width)
+                        : 330px;
+                    lifted: true;
+                    title-size: 22px;
+                }
+            }
+            Rectangle { height: 10px; }
+            Text {
+                text: root.book.title;
+                font-family: Theme.serif;
+                font-size: 28px;
+                color: Theme.text;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.book.author;
+                font-size: 15px;
+                color: Theme.text-secondary;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "The reading view arrives in the next milestone. Your place in this book will be remembered.";
+                font-size: 13px;
+                color: Theme.text-tertiary;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
