@@ -8,6 +8,14 @@ license.workspace = true
 publish = false
 
 [dependencies]
+livre-layout.workspace = true
+parley.workspace = true
+swash.workspace = true
+rayon.workspace = true
+image.workspace = true
+
+[dev-dependencies]
+livre-epub.workspace = true
 
 [lints]
 workspace = true

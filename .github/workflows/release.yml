@@ -23,14 +23,28 @@ jobs:
         include:
           - os: windows-latest
             platform: windows-x64
+            pdfium: win-x64
           # Built on the oldest supported Ubuntu so the binary runs on older glibc too.
           - os: ubuntu-22.04
             platform: linux-x64
+            pdfium: linux-x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+
+      # Embedded into the binary by crates/livre-app/build.rs (see vendor/README.md).
+      - name: Fetch PDFium
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PDFIUM: ${{ matrix.pdfium }}
+        run: |
+          dir="vendor/pdfium/$PDFIUM"
+          gh release download chromium/8206 --repo bblanchon/pdfium-binaries --pattern "pdfium-$PDFIUM.tgz" --dir "$dir"
+          tar -xzf "$dir/pdfium-$PDFIUM.tgz" -C "$dir"
+          ls "$dir/bin/pdfium.dll" 2>/dev/null || ls "$dir/lib/libpdfium.so"
 
       - name: Test
         run: cargo test --workspace --locked

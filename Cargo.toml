@@ -6,21 +6,36 @@ default-members = ["crates/livre-app"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.96"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 livre-core = { path = "crates/livre-core" }
 livre-epub = { path = "crates/livre-epub" }
+livre-layout = { path = "crates/livre-layout" }
+livre-pdf = { path = "crates/livre-pdf" }
+livre-render = { path = "crates/livre-render" }
+livre-dict = { path = "crates/livre-dict" }
+livre-tts = { path = "crates/livre-tts" }
 
 zip = { version = "2", default-features = false, features = ["deflate"] }
-quick-xml = "0.37"
+quick-xml = { version = "0.37", features = ["escape-html"] }
 percent-encoding = "2"
 rusqlite = { version = "0.32", features = ["bundled"] }
 blake3 = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 notify-debouncer-mini = "0.6"
 rfd = "0.15"
+ureq = "2"
+parley = "0.14"
+html5ever = "0.40"
+markup5ever_rcdom = "0.40"
+swash = "0.2"
+rayon = "1"
+hayro = "0.10"
+pdfium-render = { version = "0.9", default-features = false, features = ["pdfium_latest", "thread_safe"] }
+# Knuth-Liang patterns for every language, embedded (~3 MB).
+hyphenation = { version = "0.8", features = ["embed_all"] }
 
 anyhow = "1"
 thiserror = "2"
@@ -51,6 +66,20 @@ unsafe_code = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# Dev builds optimise every dependency (Slint drawing, parley layout, image
+# work) and our pixel-heavy crates, so debugging still reads and turns pages
+# smoothly. Only our own app code stays unoptimised.
+[profile.dev.package."*"]
+opt-level = 3
+[profile.dev.package.livre-layout]
+opt-level = 3
+[profile.dev.package.livre-render]
+opt-level = 3
+[profile.dev.package.livre-epub]
+opt-level = 3
+[profile.dev.package.livre-pdf]
+opt-level = 3
 
 [profile.release]
 lto = "thin"

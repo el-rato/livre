@@ -1,6 +1,6 @@
 [package]
 name = "livre-tts"
-description = "Read-aloud: Windows SpeechSynthesis, Linux Speech Dispatcher. (M5)"
+description = "Read-aloud (Windows SpeechSynthesis, Linux Speech Dispatcher), reporting the word being spoken."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,20 @@ license.workspace = true
 publish = false
 
 [dependencies]
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Media",
+    "Media_Core",
+    "Media_Playback",
+    "Media_SpeechSynthesis",
+    "Storage",
+    "Storage_Streams",
+] }
+windows-future = "0.3"
 
 [lints]
 workspace = true

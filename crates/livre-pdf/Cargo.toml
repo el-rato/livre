@@ -1,6 +1,6 @@
 [package]
 name = "livre-pdf"
-description = "PDF backends behind a PdfBackend trait: hayro (pure Rust) first, PDFium fallback. (M3)"
+description = "PDF documents behind a PdfBackend trait: PDFium when loaded, hayro (pure Rust) always."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,15 @@ license.workspace = true
 publish = false
 
 [dependencies]
+hayro.workspace = true
+pdfium-render.workspace = true
+png = "0.18"
+thiserror.workspace = true
+tracing.workspace = true
+
+[features]
+# Hand-built sample PDFs for other crates' tests.
+testing = []
 
 [lints]
 workspace = true

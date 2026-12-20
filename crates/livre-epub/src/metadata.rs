@@ -68,7 +68,7 @@ pub fn read_metadata_from<R: Read + Seek>(reader: R) -> Result<EpubMeta, EpubErr
     })
 }
 
-fn read_entry_string<R: Read + Seek>(
+pub(crate) fn read_entry_string<R: Read + Seek>(
     zip: &mut ZipArchive<R>,
     name: &str,
 ) -> Result<String, EpubError> {
@@ -80,14 +80,14 @@ fn read_entry_string<R: Read + Seek>(
     Ok(String::from_utf8_lossy(bytes).into_owned())
 }
 
-fn xml_err(file: &str, err: impl std::fmt::Display) -> EpubError {
+pub(crate) fn xml_err(file: &str, err: impl std::fmt::Display) -> EpubError {
     EpubError::Xml {
         file: file.to_string(),
         message: err.to_string(),
     }
 }
 
-fn attr(e: &BytesStart<'_>, name: &[u8]) -> Option<String> {
+pub(crate) fn attr(e: &BytesStart<'_>, name: &[u8]) -> Option<String> {
     e.attributes().flatten().find_map(|a| {
         (a.key.local_name().as_ref() == name)
             .then(|| a.unescape_value().ok().map(|v| v.into_owned()))
@@ -95,7 +95,7 @@ fn attr(e: &BytesStart<'_>, name: &[u8]) -> Option<String> {
     })
 }
 
-fn rootfile_path(container: &str) -> Result<String, EpubError> {
+pub(crate) fn rootfile_path(container: &str) -> Result<String, EpubError> {
     let mut reader = Reader::from_str(container);
     loop {
         match reader.read_event() {
@@ -112,20 +112,24 @@ fn rootfile_path(container: &str) -> Result<String, EpubError> {
 }
 
 #[derive(Debug, Default)]
-struct ManifestItem {
-    id: String,
-    href: String,
-    media_type: String,
-    properties: String,
+pub(crate) struct ManifestItem {
+    pub id: String,
+    pub href: String,
+    pub media_type: String,
+    pub properties: String,
 }
 
 #[derive(Debug, Default)]
-struct Package {
-    title: Option<String>,
-    authors: Vec<String>,
-    language: Option<String>,
-    cover_id: Option<String>,
-    manifest: Vec<ManifestItem>,
+pub(crate) struct Package {
+    pub title: Option<String>,
+    pub authors: Vec<String>,
+    pub language: Option<String>,
+    pub cover_id: Option<String>,
+    pub manifest: Vec<ManifestItem>,
+    /// Spine `itemref`s in reading order: (idref, linear).
+    pub spine: Vec<(String, bool)>,
+    /// The spine's `toc` attribute (EPUB 2 NCX manifest id).
+    pub ncx_id: Option<String>,
 }
 
 impl Package {
@@ -150,7 +154,7 @@ impl Package {
     }
 }
 
-fn parse_opf(opf: &str, file: &str) -> Result<Package, EpubError> {
+pub(crate) fn parse_opf(opf: &str, file: &str) -> Result<Package, EpubError> {
     #[derive(PartialEq)]
     enum Field {
         None,
@@ -178,6 +182,11 @@ fn parse_opf(opf: &str, file: &str) -> Result<Package, EpubError> {
                             pkg.cover_id = attr(e, b"content");
                         }
                     }
+                    b"spine" => pkg.ncx_id = attr(e, b"toc"),
+                    b"itemref" => pkg.spine.push((
+                        attr(e, b"idref").unwrap_or_default(),
+                        attr(e, b"linear").as_deref() != Some("no"),
+                    )),
                     b"item" => pkg.manifest.push(ManifestItem {
                         id: attr(e, b"id").unwrap_or_default(),
                         href: attr(e, b"href").unwrap_or_default(),
@@ -216,13 +225,23 @@ fn parse_opf(opf: &str, file: &str) -> Result<Package, EpubError> {
 
 /// Resolve a manifest href (relative to the OPF, percent-encoded) to a zip entry name.
 fn resolve_href(opf_path: &str, (href, media_type): (&str, &str)) -> (String, Option<String>) {
+    let media_type = (!media_type.is_empty()).then(|| media_type.to_string());
+    (resolve_path(opf_path, href), media_type)
+}
+
+/// Resolve `href` (percent-encoded, maybe with a `#fragment`) relative to the
+/// zip entry `base_file`, giving a normalized zip entry name.
+pub fn resolve_path(base_file: &str, href: &str) -> String {
     let href = href.split('#').next().unwrap_or(href);
     let decoded = percent_encoding::percent_decode_str(href)
         .decode_utf8_lossy()
         .into_owned();
-    let base = opf_path.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("");
-
-    let mut parts: Vec<&str> = base.split('/').filter(|p| !p.is_empty()).collect();
+    let base = base_file.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("");
+    let mut parts: Vec<&str> = if decoded.starts_with('/') {
+        Vec::new()
+    } else {
+        base.split('/').filter(|p| !p.is_empty()).collect()
+    };
     for part in decoded.split('/') {
         match part {
             "" | "." => {}
@@ -232,11 +251,10 @@ fn resolve_href(opf_path: &str, (href, media_type): (&str, &str)) -> (String, Op
             p => parts.push(p),
         }
     }
-    let media_type = (!media_type.is_empty()).then(|| media_type.to_string());
-    (parts.join("/"), media_type)
+    parts.join("/")
 }
 
-fn guess_media_type(path: &str) -> &'static str {
+pub(crate) fn guess_media_type(path: &str) -> &'static str {
     let lower = path.to_ascii_lowercase();
     if lower.ends_with(".png") {
         "image/png"

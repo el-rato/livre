@@ -1,8 +1,9 @@
-//! EPUB container parsing.
-//!
-//! M1 provides metadata and cover extraction for the library. The spine, table of
-//! contents, resources and CFI locators come in M2.
+//! EPUB container parsing: metadata and cover (library), plus the reading order,
+//! table of contents and resources of an opened book (reader).
 
+mod book;
 mod metadata;
+pub mod write;
 
-pub use metadata::{Cover, EpubError, EpubMeta, read_metadata, read_metadata_from};
+pub use book::{EpubBook, ReadSeek, SpineItem, TocEntry};
+pub use metadata::{Cover, EpubError, EpubMeta, read_metadata, read_metadata_from, resolve_path};

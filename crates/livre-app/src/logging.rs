@@ -20,5 +20,16 @@ pub fn init(log_dir: &Path) -> anyhow::Result<WorkerGuard> {
         .with(file_layer)
         .with(stderr_layer)
         .try_init()?;
+
+    // A panic on a worker thread otherwise vanishes silently (the release
+    // build has no console): put it in the log with where it happened.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let thread = thread.name().unwrap_or("unnamed");
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        tracing::error!(%thread, "panic: {info}\n{backtrace}");
+        default_hook(info);
+    }));
     Ok(guard)
 }

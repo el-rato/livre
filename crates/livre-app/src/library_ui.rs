@@ -25,7 +25,11 @@ pub struct LibraryUi {
 
 pub type Shared = Rc<RefCell<LibraryUi>>;
 
-pub fn install(ui: &AppWindow, paths: &AppPaths) -> anyhow::Result<Shared> {
+pub fn install(
+    ui: &AppWindow,
+    paths: &AppPaths,
+    reader: crate::reader::Shared,
+) -> anyhow::Result<Shared> {
     let state: Shared = Rc::new(RefCell::new(LibraryUi {
         lib: Library::open(paths)?,
         paths: paths.clone(),
@@ -77,7 +81,7 @@ pub fn install(ui: &AppWindow, paths: &AppPaths) -> anyhow::Result<Shared> {
                 dialog_open.set(false);
                 if let Some(files) = files {
                     let files = files.into_iter().map(|f| f.path().to_path_buf()).collect();
-                    import_in_background(weak, paths, files);
+                    import_in_background(weak, paths, files, false);
                 }
             });
         });
@@ -87,17 +91,15 @@ pub fn install(ui: &AppWindow, paths: &AppPaths) -> anyhow::Result<Shared> {
         let weak = ui.as_weak();
         ui.on_open_book(move |id| {
             let Some(ui) = weak.upgrade() else { return };
-            let mut s = state.borrow_mut();
+            let s = state.borrow_mut();
             match s.lib.get(id.into()) {
                 Ok(Some(book)) => {
                     if let Err(err) = s.lib.mark_opened(book.id) {
                         tracing::warn!(%err, "could not record opening");
                     }
                     tracing::info!(id = book.id, title = %book.title, "open book");
-                    let item = s.book_item(&book);
-                    ui.set_reader_book(item);
-                    ui.set_reader_open(true);
                     drop(s);
+                    crate::reader::Reader::open(&reader, &book);
                     refresh(&ui, &state);
                 }
                 Ok(None) => tracing::warn!(id, "book not found"),
@@ -150,7 +152,9 @@ pub fn install(ui: &AppWindow, paths: &AppPaths) -> anyhow::Result<Shared> {
 
     // Catch up with anything that changed in watched folders while Livre was closed.
     let folders = state.borrow().lib.watched_folders().unwrap_or_default();
-    if !folders.is_empty() {
+    if folders.is_empty() {
+        backfill_pdfs_in_background(ui.as_weak(), paths.clone());
+    } else {
         sync_watched_in_background(ui.as_weak(), paths.clone(), folders);
     }
 
@@ -356,7 +360,13 @@ fn add_watched_folder(
 }
 
 /// Import files (and the books inside dropped folders) on a worker thread.
-pub fn import_in_background(weak: Weak<AppWindow>, paths: AppPaths, inputs: Vec<PathBuf>) {
+/// Import files and folders. With `open_after` and a single book, open it.
+pub fn import_in_background(
+    weak: Weak<AppWindow>,
+    paths: AppPaths,
+    inputs: Vec<PathBuf>,
+    open_after: bool,
+) {
     std::thread::spawn(move || {
         let lib = match Library::open(&paths) {
             Ok(lib) => lib,
@@ -371,8 +381,15 @@ pub fn import_in_background(weak: Weak<AppWindow>, paths: AppPaths, inputs: Vec<
             }
         }
         let mut tally = Tally::default();
+        let mut opened = None;
         for file in &files {
-            tally.record(file, lib.import(file));
+            let outcome = lib.import(file);
+            opened = match &outcome {
+                Ok(ImportOutcome::Added(book)) => Some(book.id),
+                Ok(ImportOutcome::Duplicate(id)) => Some(*id),
+                Err(_) => None,
+            };
+            tally.record(file, outcome);
         }
         tracing::info!(
             added = tally.added,
@@ -380,7 +397,32 @@ pub fn import_in_background(weak: Weak<AppWindow>, paths: AppPaths, inputs: Vec<
             failed = tally.failed,
             "import done"
         );
-        notify_ui(weak, Some(tally.message()));
+        // One book ("Open with Livre", a double-click): read it, don't just shelve it.
+        let open_one = files.len() == 1 && open_after;
+        let toast = (!open_one || opened.is_none()).then(|| tally.message());
+        notify_ui(weak.clone(), toast);
+        if let (true, Some(id)) = (open_one, opened) {
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_open(id as i32);
+                }
+            });
+        }
+    });
+}
+
+/// Covers and titles for PDFs added before PDF support (the folder sync
+/// does this too, when there are watched folders).
+fn backfill_pdfs_in_background(weak: Weak<AppWindow>, paths: AppPaths) {
+    std::thread::spawn(move || {
+        let Ok(lib) = Library::open(&paths) else {
+            return;
+        };
+        match lib.backfill_pdfs() {
+            Ok(0) => {}
+            Ok(_) => notify_ui(weak, None),
+            Err(err) => tracing::warn!(%err, "PDF backfill failed"),
+        }
     });
 }
 
@@ -399,7 +441,20 @@ fn sync_watched_in_background(weak: Weak<AppWindow>, paths: AppPaths, folders: V
             }
         }
         let pruned = lib.prune_missing().unwrap_or(0);
-        tracing::info!(added = tally.added, pruned, "watched folders synced");
+        // PDFs from before PDF support: covers, titles, authors.
+        let backfilled = lib
+            .backfill_pdfs()
+            .map_err(|err| tracing::warn!(%err, "PDF backfill failed"))
+            .unwrap_or(0);
+        tracing::info!(
+            added = tally.added,
+            pruned,
+            backfilled,
+            "watched folders synced"
+        );
+        if backfilled > 0 {
+            notify_ui(weak.clone(), None);
+        }
         let toast = (tally.added > 0).then(|| match tally.added {
             1 => "Found 1 new book in your folders".to_string(),
             n => format!("Found {n} new books in your folders"),

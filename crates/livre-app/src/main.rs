@@ -3,6 +3,8 @@
 
 mod library_ui;
 mod logging;
+mod pdfium;
+mod reader;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -22,6 +24,8 @@ fn main() -> anyhow::Result<()> {
     let _log_guard = logging::init(&paths.logs())?;
     tracing::info!(version = env!("CARGO_PKG_VERSION"), root = ?paths.root(), "starting Livre");
 
+    // Before the library starts: imports render PDF covers with it.
+    pdfium::load(paths.root());
     let settings = Settings::load(&paths.settings_file());
 
     #[cfg(target_os = "linux")]
@@ -32,9 +36,8 @@ fn main() -> anyhow::Result<()> {
 
     let settings_file = paths.settings_file();
     ui.on_theme_selected(move |mode| {
-        let settings = Settings {
-            theme: from_ui_theme(mode),
-        };
+        let mut settings = Settings::load(&settings_file);
+        settings.theme = from_ui_theme(mode);
         match settings.save(&settings_file) {
             Ok(()) => tracing::info!(theme = ?settings.theme, "theme changed"),
             Err(err) => tracing::error!(%err, "could not save settings"),
@@ -42,13 +45,15 @@ fn main() -> anyhow::Result<()> {
     });
 
     install_toast(&ui);
-    let _library = library_ui::install(&ui, &paths).context("opening the library")?;
+    let reader = reader::install(&ui, &paths);
+    let _library = library_ui::install(&ui, &paths, reader).context("opening the library")?;
     install_drag_and_drop(&ui, &paths);
 
-    // Files passed on the command line (or via "Open with") are imported.
+    // Files passed on the command line (or via "Open with") are imported;
+    // a single book opens straight away.
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     if !args.is_empty() {
-        library_ui::import_in_background(ui.as_weak(), paths.clone(), args);
+        library_ui::import_in_background(ui.as_weak(), paths.clone(), args, true);
     }
 
     ui.show().context("showing main window")?;
@@ -167,7 +172,7 @@ fn install_drag_and_drop(ui: &AppWindow, paths: &AppPaths) {
                     move || {
                         let files = std::mem::take(&mut *pending.borrow_mut());
                         tracing::info!(count = files.len(), "files dropped");
-                        library_ui::import_in_background(weak.clone(), paths.clone(), files);
+                        library_ui::import_in_background(weak.clone(), paths.clone(), files, false);
                     },
                 );
             }

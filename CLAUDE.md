@@ -10,8 +10,10 @@
   (`source`, `size`, `tint`). Never use system-only fonts (Segoe, Georgia) or icon-font code points.
 - UI: **Slint** (only `livre-app` depends on it). GPU: **wgpu** via Slint interop; page textures drawn with vello.
 - EPUB: **our own layout engine** (html5ever → CSS-subset cascade → parley lines → paginate). No webview, no Blitz (fallback idea only).
-- PDF: **hayro (pure Rust) first, pdfium-render fallback** behind a `PdfBackend` trait.
-- Page turns: **slide** (M2) and **realistic curl** via a WGSL shader (M6).
+- PDF: **PDFium preferred** (user, 2026-12-20: hayro text looked weak), **hayro fallback** when PDFium is missing or
+  refuses a file, behind a `PdfBackend` trait.
+- Page turns: **slide** and **curl** (default; user asked for it early). Curl is CPU for now (`livre-render::curl`,
+  cylinder model, back shows mirrored text at 24%); M6 moves the same geometry to a WGSL shader.
 - Reader UI: **immersive**: controls fade in on mouse move/tap and hide after 2 s.
 - Library: **both** import (copied to `<data>/Library`; data = `%LOCALAPPDATA%\Livre` / `~/.local/share/livre`) and watched folders (`notify`). SQLite (`rusqlite` + FTS5).
 - AI: **hybrid**. The offline WordNet dictionary always works; Claude API (user key in the OS keychain via `keyring`: Credential Manager / Secret Service) adds:
@@ -47,10 +49,14 @@
 - **Windows:** build via `.\dev.ps1 <cargo args>` (e.g. `.\dev.ps1 run`, `.\dev.ps1 test --workspace`). Plain `cargo` fails there:
   VS Community has link.exe but no CRT libs, so the script loads Build Tools' vcvars64; long paths overflow MAX_PATH, so the target dir is short.
   PowerShell eats a bare `--`: write `.\dev.ps1 clippy --workspace --all-targets '--' -D warnings`. Windows SDK 10.0.26100.
-- Rust 1.100 stable on both. `LIVRE_DATA_DIR` overrides the data root for test runs.
+- Rust 1.100 stable on both (MSRV 1.96 for parley 0.14). Windows first full build ~11 min; incremental is fast.
+- Don't point `CARGO_TARGET_DIR` at the temp scratchpad: it gets cleaned mid-build. `dev.ps1`'s default
+  (`%LOCALAPPDATA%\livre-target`) is the build cache on Windows.
+- Dev profile optimises all deps + livre-layout/render/epub (opt-level 3): debug builds must still turn pages smoothly.
+- `LIVRE_DATA_DIR` overrides the data root for test runs.
 - Slint widgets aren't in the accessibility tree and ignore background clicks: for UI checks, launch with a prepared
   data dir (settings.json, or book paths as CLI args to import them) and screenshot; clicking needs full-screen control.
-- Sample books: `scratchpad/scripts/make_samples.py <outdir>` (EPUBs with/without PNG covers + a stub PDF).
+- Sample books: `python tools/make_samples.py <outdir>` (EPUBs with/without PNG covers + a stub PDF).
 
 ## What exists (M0–M1)
 - `livre-epub`: `read_metadata` → title, authors, language, cover bytes (EPUB 2 + 3 cover rules, href resolution). 5 tests.
@@ -82,8 +88,93 @@
   dialog inside a Slint callback stalls the event loop (Explorer stuck on "Working on it…").
 - Gotchas: layouts inside a Flickable or a plain Rectangle stretch to fill → set `alignment: start`/explicit height.
   Screen-control screenshots mask other apps; use `app_screenshot` for unmasked Livre views. Polish idea: sort ignoring "The/A".
-- [x] Cross-platform (2026-12-20): Linux support added (winit-only Slint, fluent style, app id + .desktop, XDG data dir,
-      CI + release matrix windows/ubuntu-22.04). Linux build runs on Hyprland; Windows exe cross-built from Linux.
-- [ ] M2 EPUB reader ← **next** · M3 PDF · M4 Annotations · M5 Dict/Search/TTS · M6 Curl · M7 AI · M8 Stats · M9 Ship
+- M2 (in progress, branch `m2/epub-reader`, pushed 2026-12-20; 49 tests):
+  - `livre-epub::EpubBook` (spine, nav/NCX TOC, `resolve_path`). `livre-layout`: XHTML (quick-xml, html5ever fallback) →
+    CSS-subset cascade (UA sheet + book sheets) → parley paragraphs → paginate (orphans/widows 2, keep-with-next).
+    Hyphenation: soft hyphens in layout text only (`Block::soft_hyphens`, `chapter_offset`), embedded TeX patterns,
+    ≥3 letters per side; renderer hangs a hyphen at soft-hyphen breaks. Locators = `epub:{spine}:{plain-text byte offset}`.
+  - `livre-render`: swash glyphs → RGBA page (1:1 device pixels; Slint positions snapped to `1phx`), `render_curl`.
+  - App `reader.rs`: worker thread per book (layout/render/curl; background layout pauses 600 ms after turns),
+    UI controller (slide/curl animations, drag, ≤2 curl frames in flight), `ReaderState` global in `ui/reader.slint`
+    (top bar, scrubber, TOC panel, Aa panel: 7 themes, fonts, size, spacing, margins, justify, page turn).
+  - Not yet visually verified by me: curl in-app, Aa panel, TOC panel.
+- M3 (in progress, branch `m3/pdf-reader`, uncommitted):
+  - `livre-pdf`: `PdfBackend` trait + `HayroBackend` (hayro 0.10; a `RenderCache` per render because it borrows
+    the page), `PdfDocument` (sizes, `render_to_fit`), outline incl. named dests (`outline.rs`), PDF text strings,
+    `read_metadata` (title/authors, first-page PNG cover, blank pages skipped). Feature `testing`: `sample_pdf(n)`.
+  - Core: `Locator::Pdf{page, y}` (`pdf:12:250`), PDF metadata on import, junk-title filter,
+    `backfill_pdfs` (migration v3 `meta_version`) for PDFs imported before M3.
+  - App: worker is format-neutral via `PageSource` (`reader/epub.rs`, `reader/pdf.rs`). PDF pages are fitted onto a
+    canvas of the most common page size, recoloured per theme (luma → paper..ink, chroma kept). Aa hides text
+    options for PDFs. One book path on the command line imports *and opens* it.
+  - Fixed on M2: crash when preloading an unlaid chapter; panic hook logs worker panics; reader closes on panic.
+  - PDFium (pdfium-render 0.9, DLL chromium/8206 in gitignored `vendor/pdfium`, see vendor/README.md): one
+    "pdfium" service thread owns the library and all documents (they aren't Send); `PdfiumBackend` is a channel
+    handle. livre-app build.rs zlib-embeds the DLL (`cfg(livre_pdfium)`), `pdfium.rs` unpacks it to
+    `<data>/pdfium/pdfium-<build>.dll` on first run. ~5 ms/page vs hayro ~45 ms. release.yml fetches it.
+  - **PDFs read as text by default** (user, 2026-12-20: "like the epub, not pngs"): `livre_pdf::reflow` rebuilds
+    lines → paragraphs (gap/indent/"next word would have fit"; spaced-paragraph books ignore short lines),
+    drops page numbers/running heads, dehyphenates, headings by type size, chapters along the outline; each page
+    leaves a `pdf-p<n>` anchor. `livre_epub::write::build_epub` packs it; cached in `<data>/reflow/<hash>-v<N>.epub`
+    (bump `REFLOW_VERSION` when output changes). App `reader/reflow.rs` wraps `EpubSource`, locators stay
+    `pdf:<page>:<y>` (y = thousandths into that page's text) so they hold across views. Needs PDFium glyphs;
+    scans (little text) fall back to the page view. Aa → "PDF view: Text | Original pages".
+  - Page view (`reader/pdf.rs`): doc-wide margin trim (ink box over sampled pages, pages with ink outside it shown
+    whole), reader margins, two-page spreads with spine shade on wide windows (cover alone), zoom (Ctrl+wheel,
+    Ctrl +/−/0; past fit a page splits into overlapping screens; capped at fit width), ink gamma 0.8.
+    In text views Ctrl+wheel/± change the type size.
+  - Reflow extras (`livre_pdf::figures`, REFLOW_VERSION 9): figures = ink bands left after blanking glyphs, cropped
+    at 3× as PNGs into the EPUB (`NewBook.resources`), placed before the first line below them; tables (≥2 rows of
+    ≥3 cells) are cut out as images; two-column pages (≥4 two-cell rows, ≥30%) read left column then right.
+  - Page view: dark themes spare photos (figures with ≥30% mid-tone/colour pixels, inset 3.5 pt); Pages panel
+    (panel 3, PDFs only) = thumbnail grid rendered on a "thumbs" thread nearest-first; continuous scroll
+    (`pdf_scroll`, Aa "Turn pages | Scroll"): Flickable of page placeholders, pages drawn within ±½ screen,
+    dropped beyond ±4; position = page under 30% of the window, saved exactly (`scroll_spot`, not spread-snapped).
+  - Reflow rules (from DDIA, an O'Reilly PDF): lines sorted top→bottom by row; "N | Title" heads dropped
+    (repeat threshold clamped 3–6); U+2010 hyphens rejoin; text inside figures dropped (boxes of long lines
+    stay text); bullets/captions ("Figure 2-1.") start blocks; an indented line continues an indented block if
+    the last line ran to its edge; monospace runs (`Glyph.mono`) → `<pre>` with indents (never justified);
+    contents rows ("Title . . . 12") are `entry` lines: one each, leaders stripped. Fully blank chapters fold
+    into the next; full-page pictures on text-less pages (covers) are kept. Re-importing a book whose library
+    copy vanished restores it (position kept); a missing file says so instead of "os error 2".
+  - Not verified on screen (Slint ignores background input): Pages panel, scrolling itself, zoom in scroll mode.
+  - Left for later: search inside the page view, OCR for scans.
+- Test PDF: `python tools/make_pdf.py <out.pdf>` (9 pages, outline, figures; stdlib only).
+- M4 (in progress, uncommitted on `m3/pdf-reader`):
+  - `livre-layout::select`: `Chapter::offset_at` (point → text offset), `range_rects` (full lines reach the last
+    glyph: parley's box ignores justification), `word_at`, `sentence_at`, `page_range`, `slice`.
+  - `livre-render`: `render_marked` with `Mark{rects,color,style: Fill|Underline|Dot}`.
+  - Core: migration v4 `annotations` (kind highlight|bookmark, locator_start/end, color, text_snapshot, note,
+    chapter); `Library::add_annotation/annotations/set_annotation_*/delete_annotation/export_markdown`.
+  - App `reader/annotate.rs`: highlights are found again by their text near the stored locator (`find_text`,
+    ±6000 bytes), so reflowed-PDF locators (coarse) and re-built books still work. Selection = Slint overlay
+    rects; highlights/notes (margin dot) rendered into the page. Drag in the middle 72% selects (I-beam),
+    double-click selects a word, middle click toggles controls after 260 ms (double-click wait). Popover:
+    6 colours (last = underline) · Note · Copy (arboard) · Delete. Note editor card. Bookmarks: ribbon,
+    top-bar button, Ctrl+D. Contents panel tabs: Contents | Highlights (colour filter, Copy all, Export… .md)
+    | Bookmarks. Highlights only in text views (not the PDF page view).
+  - Worker keeps the exact locator asked for (`exact`) across relayouts: books no longer reopen a page early.
+  - Verified on screen: highlight colours, underline, note dot, ribbon. Not yet: drag-select, popover, note
+    editor, panels (need full-screen input). Left: global Highlights view in the library.
+- M5 (in v0.1.0): `livre-dict` = Open English WordNet 2026 (WNDB zip downloaded on first Define to `<data>/dict/`,
+  indexed to SQLite, morphy + exceptions); in-book search (Ctrl+F, F3, panel 4, matches tinted); read aloud
+  (`livre-tts`: WinRT SpeechSynthesizer + MediaPlayer, word cues; `reader/speech.rs`: sentence tint + word underline,
+  auto page turns, mini player: ±sentence, speed, sleep timer; Ctrl+Shift+U, Space pauses). Verified on screen:
+  drag-select, popover, Define card, search jump (F3), read aloud + pause. Mouse clicks via screen control stopped
+  arriving mid-test (keys still worked): result-row click and player buttons not click-verified.
+  Left: library FTS5 search, global Highlights view, highlights in PDF page view.
+- v0.1.0 released from `m3/pdf-reader` (2026-12-20) via `release.yml` tag build.
+- [x] Cross-platform (2026-12-20, merged to main as PR #1): Linux support (winit-only Slint, fluent style, bundled
+      Inter/Literata + Lucide SVG icons, app id + .desktop, XDG data dir, CI + release matrix windows/ubuntu-22.04).
+      Merged into this branch the same day; the reader, PDFium and TTS were then ported to Linux (see Platforms).
+      Port of M2–M5 to Linux (2026-12-20): PDFium per target in `vendor/pdfium/{win-x64,linux-x64}` (old flat
+      layout still works), unpacked as `pdfium-<b>.dll` / `libpdfium-<b>.so`; release.yml fetches per platform.
+      Reader fonts bundled in `livre_layout::fonts` (Literata default, Source Serif 4, EB Garamond, Atkinson
+      Hyperlegible, Inter; unknown saved fonts such as v0.1.0's Georgia → Literata). TTS on Linux = `livre-tts/spd.rs`,
+      a pure-Rust SSIP client (auto-spawns `speech-dispatcher`, SSML `<mark/>` per word, words trimmed of punctuation);
+      tested live against speechd+espeak-ng in Docker. Keys no longer reveal the reader's bars (only the mouse does).
+      Linux UI testing: `hyprctl dispatch 'hl.dsp.send_shortcut({mods="", key="Right", window="pid:N"})'` (Lua syntax)
+      sends keys; synthetic Ctrl combos didn't register, so Ctrl+F/D/= are unverified on Linux.
+- [ ] M2 EPUB reader (pushed, not merged) · M3 PDF ← **now** · M4 Annotations · M5 Dict/Search/TTS · M6 Curl · M7 AI · M8 Stats · M9 Ship
 
 _Update the Status list and add new locked decisions here as work progresses. Keep this file short._

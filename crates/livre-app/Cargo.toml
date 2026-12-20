@@ -13,8 +13,18 @@ path = "src/main.rs"
 
 [dependencies]
 livre-core.workspace = true
+livre-epub.workspace = true
+livre-layout.workspace = true
+livre-pdf.workspace = true
+livre-render.workspace = true
+livre-dict.workspace = true
+livre-tts.workspace = true
+ureq.workspace = true
+image.workspace = true
 rfd.workspace = true
+arboard = { version = "3", default-features = false }
 anyhow.workspace = true
+flate2 = "1"
 chrono.workspace = true
 slint.workspace = true
 tracing.workspace = true
@@ -24,6 +34,10 @@ tracing-appender.workspace = true
 [build-dependencies]
 slint-build.workspace = true
 winresource = "0.1"
+flate2 = "1"
+
+[dev-dependencies]
+livre-pdf = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

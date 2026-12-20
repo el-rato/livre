@@ -12,6 +12,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::AppPaths;
 use crate::db;
+use crate::locator::Locator;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LibraryError {
@@ -138,7 +139,7 @@ fn book_from_row(r: &Row<'_>) -> rusqlite::Result<Book> {
     })
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -146,7 +147,7 @@ fn now() -> i64 {
 }
 
 pub struct Library {
-    conn: Connection,
+    pub(crate) conn: Connection,
     paths: AppPaths,
 }
 
@@ -189,15 +190,28 @@ impl Library {
         }
 
         let hash = hash_file(src)?;
-        let existing: Option<(i64, String, String)> = self
+        let existing: Option<(i64, String, String, String, String)> = self
             .conn
             .query_row(
-                "SELECT id, source, file_path FROM books WHERE hash = ?1",
+                "SELECT id, source, file_path, title, author FROM books WHERE hash = ?1",
                 [&hash],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?;
-        if let Some((id, existing_source, existing_path)) = existing {
+        if let Some((id, existing_source, existing_path, title, author)) = existing {
+            // Its file went missing and it's being added again: take this
+            // copy, keeping the book's place, notes and progress.
+            if source == Source::Import && !Path::new(&existing_path).exists() {
+                let file_path = self.copy_into_library(src, &title, &author, format)?;
+                let (size, mtime) = file_stamp(&file_path)?;
+                self.conn.execute(
+                    "UPDATE books SET file_path = ?2, file_size = ?3, file_mtime = ?4, \
+                     source = 'import' WHERE id = ?1",
+                    params![id, file_path.to_string_lossy(), size, mtime],
+                )?;
+                tracing::info!(id, %title, "missing book file restored");
+                return Ok(ImportOutcome::Duplicate(id));
+            }
             // A watched file that moved or was touched: follow it.
             if source == Source::Watch
                 && existing_source == "watch"
@@ -227,7 +241,8 @@ impl Library {
 
         self.conn.execute(
             "INSERT INTO books (hash, format, title, author, file_path, file_size, file_mtime, \
-             source, cover_path, added_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             source, cover_path, added_at, meta_version) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1)",
             params![
                 hash,
                 format.as_str(),
@@ -259,6 +274,54 @@ impl Library {
             last_opened_at: None,
             progress: 0.0,
         }))
+    }
+
+    /// Give PDFs added before PDF support their first-page cover, and their
+    /// embedded title and author where they still carry the file-name ones.
+    /// Returns how many books changed.
+    pub fn backfill_pdfs(&self) -> Result<usize> {
+        let rows: Vec<(i64, String, String, String, String)> = self
+            .conn
+            .prepare(
+                "SELECT id, hash, title, author, file_path FROM books \
+                 WHERE format = 'pdf' AND cover_path IS NULL AND meta_version < 1",
+            )?
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut changed = 0;
+        for (id, hash, title, author, file) in rows {
+            let path = Path::new(&file);
+            if !path.exists() {
+                continue; // maybe a drive that isn't plugged in: try again later
+            }
+            let meta = extract_metadata(Format::Pdf, path);
+            self.conn
+                .execute("UPDATE books SET meta_version = 1 WHERE id = ?1", [id])?;
+            let Some(cover) = meta.cover.and_then(|bytes| self.save_cover(&hash, &bytes)) else {
+                continue;
+            };
+            let named_after_file = title == title_from_file_name(path);
+            let title = match meta.title {
+                Some(t) if named_after_file => t,
+                _ => title,
+            };
+            let author = if author.is_empty() {
+                meta.authors.join(", ")
+            } else {
+                author
+            };
+            self.conn.execute(
+                "UPDATE books SET cover_path = ?2, title = ?3, author = ?4 WHERE id = ?1",
+                params![id, cover.to_string_lossy(), title, author],
+            )?;
+            changed += 1;
+        }
+        if changed > 0 {
+            tracing::info!(changed, "PDF covers and titles filled in");
+        }
+        Ok(changed)
     }
 
     fn copy_into_library(
@@ -365,6 +428,35 @@ impl Library {
             params![id, now()],
         )?;
         Ok(())
+    }
+
+    /// Remember where the reader is in a book. `progress` is 0..=1 through the whole book.
+    pub fn save_position(&self, id: i64, locator: &Locator, progress: f64) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO positions (book_id, locator, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(book_id) DO UPDATE SET locator = ?2, updated_at = ?3",
+            params![id, locator.to_string(), now()],
+        )?;
+        tx.execute(
+            "UPDATE books SET progress = ?2 WHERE id = ?1",
+            params![id, progress.clamp(0.0, 1.0)],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The saved reading position, if any (an unparsable one counts as none).
+    pub fn position(&self, id: i64) -> Result<Option<Locator>> {
+        let text: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT locator FROM positions WHERE book_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(text.and_then(|t| t.parse().ok()))
     }
 
     /// Forget watched books whose file is gone. Returns how many were removed.
@@ -484,9 +576,39 @@ fn extract_metadata(format: Format, path: &Path) -> Extracted {
                 Extracted::default()
             }
         },
-        // PDF metadata and first-page covers arrive with the PDF engine (M3).
-        Format::Pdf => Extracted::default(),
+        Format::Pdf => match livre_pdf::read_metadata(path) {
+            Ok(m) => Extracted {
+                title: m.title.filter(|t| plausible_pdf_title(t)),
+                authors: m.authors,
+                cover: m.cover_png,
+            },
+            Err(err) => {
+                tracing::warn!(?path, %err, "could not read PDF metadata");
+                Extracted::default()
+            }
+        },
     }
+}
+
+/// Many PDFs carry junk titles from the tool that made them ("Microsoft
+/// Word - draft3.docx", "untitled", a bare file name); the file name does better.
+fn plausible_pdf_title(title: &str) -> bool {
+    let lower = title.trim().to_lowercase();
+    let junk = [
+        "untitled",
+        "title",
+        "document",
+        "microsoft word",
+        "untitled document",
+    ];
+    !(lower.len() < 2
+        || junk.contains(&lower.as_str())
+        || lower.starts_with("microsoft word - ")
+        || [
+            ".doc", ".docx", ".pdf", ".tex", ".dvi", ".indd", ".odt", ".pages", ".rtf",
+        ]
+        .iter()
+        .any(|ext| lower.ends_with(ext)))
 }
 
 fn file_stamp(path: &Path) -> Result<(i64, i64)> {
@@ -636,6 +758,51 @@ mod tests {
     }
 
     #[test]
+    fn reading_position_round_trip_updates_progress() {
+        let (dir, lib) = library();
+        let src = dir.path().join("p.epub");
+        write_epub(&src, "Persuasion", "Jane Austen", false);
+        let ImportOutcome::Added(book) = lib.import(&src).unwrap() else {
+            panic!("expected Added")
+        };
+        assert_eq!(lib.position(book.id).unwrap(), None);
+        let loc = Locator::Epub {
+            spine: 2,
+            offset: 512,
+        };
+        lib.save_position(book.id, &loc, 0.25).unwrap();
+        lib.save_position(book.id, &loc, 0.4).unwrap();
+        assert_eq!(lib.position(book.id).unwrap(), Some(loc));
+        assert!((lib.get(book.id).unwrap().unwrap().progress - 0.4).abs() < 1e-9);
+    }
+
+    #[test]
+    fn adding_a_book_again_restores_its_missing_file() {
+        let (dir, lib) = library();
+        let src = dir.path().join("m.epub");
+        write_epub(&src, "Mansfield Park", "Jane Austen", false);
+        let ImportOutcome::Added(book) = lib.import(&src).unwrap() else {
+            panic!("expected Added")
+        };
+        let loc = Locator::Epub {
+            spine: 3,
+            offset: 40,
+        };
+        lib.save_position(book.id, &loc, 0.3).unwrap();
+        fs::remove_file(&book.file_path).unwrap();
+
+        assert_eq!(lib.import(&src).unwrap(), ImportOutcome::Duplicate(book.id));
+        let again = lib.get(book.id).unwrap().unwrap();
+        assert!(again.file_path.exists(), "the copy is back");
+        assert_eq!(
+            lib.position(book.id).unwrap(),
+            Some(loc),
+            "the place is kept"
+        );
+        assert_eq!(lib.count().unwrap(), 1);
+    }
+
+    #[test]
     fn same_content_is_a_duplicate() {
         let (dir, lib) = library();
         let a = dir.path().join("a.epub");
@@ -662,6 +829,72 @@ mod tests {
             panic!()
         };
         assert!(second.file_path.ends_with("Jane Austen/Emma (2).epub"));
+    }
+
+    #[test]
+    fn pdf_gets_title_author_and_first_page_cover() {
+        let (dir, lib) = library();
+        let pdf = dir.path().join("scan_0001.pdf");
+        fs::write(&pdf, livre_pdf::testing::sample_pdf(2)).unwrap();
+        let ImportOutcome::Added(b) = lib.import(&pdf).unwrap() else {
+            panic!()
+        };
+        assert_eq!(b.title, "Café Notes");
+        assert!(
+            b.author.contains("Ada Writer") && b.author.contains("Ben Writer"),
+            "{}",
+            b.author
+        );
+        let cover = b.cover_path.expect("a cover rendered from page 1");
+        assert!(cover.exists());
+    }
+
+    #[test]
+    fn backfill_gives_old_pdfs_covers_and_titles() {
+        let (dir, lib) = library();
+        let pdf = dir.path().join("cafe_notes.pdf");
+        fs::write(&pdf, livre_pdf::testing::sample_pdf(1)).unwrap();
+        lib.import(&pdf).unwrap();
+        // As M1 stored it: no cover, title from the file name.
+        lib.conn
+            .execute(
+                "UPDATE books SET cover_path = NULL, title = 'x', author = '', meta_version = 0",
+                [],
+            )
+            .unwrap();
+        let file: String = lib
+            .conn
+            .query_row("SELECT file_path FROM books", [], |r| r.get(0))
+            .unwrap();
+        let file_title = title_from_file_name(Path::new(&file));
+        lib.conn
+            .execute("UPDATE books SET title = ?1", [&file_title])
+            .unwrap();
+
+        assert_eq!(lib.backfill_pdfs().unwrap(), 1);
+        let (title, author, cover): (String, String, Option<String>) = lib
+            .conn
+            .query_row("SELECT title, author, cover_path FROM books", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(title, "Café Notes");
+        assert_eq!(author, "Ada Writer, Ben Writer");
+        assert!(cover.is_some());
+        assert_eq!(lib.backfill_pdfs().unwrap(), 0, "done once");
+    }
+
+    #[test]
+    fn junk_pdf_titles_are_ignored() {
+        for junk in [
+            "Microsoft Word - draft3.docx",
+            "untitled",
+            "thesis.pdf",
+            "x",
+        ] {
+            assert!(!plausible_pdf_title(junk), "{junk}");
+        }
+        assert!(plausible_pdf_title("Designing Data-Intensive Applications"));
     }
 
     #[test]
