@@ -1,6 +1,6 @@
 [package]
 name = "livre-dict"
-description = "Offline dictionary index and lookup (WordNet). (M5)"
+description = "Offline dictionary: Open English WordNet, indexed in SQLite."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,13 @@ license.workspace = true
 publish = false
 
 [dependencies]
+rusqlite.workspace = true
+zip.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -30,7 +30,7 @@ fn is_ink(px: &[u8; 4]) -> bool {
 
 /// The figures and tables on `page`, in points.
 pub fn figure_regions(doc: &PdfDocument, page: usize, text: &PageText) -> Vec<Region> {
-    let (_, tables) = arrange(page_lines(page, text));
+    let (lines, tables) = arrange(page_lines(page, text));
     let Ok(img) = doc.render(page, 1.0) else {
         return tables;
     };
@@ -95,9 +95,35 @@ pub fn figure_regions(doc: &PdfDocument, page: usize, text: &PageText) -> Vec<Re
             regions.push(r);
         }
     }
-    // A picture behind the whole page (a scan with a text layer) isn't a figure.
+    // A picture behind the whole page (a scan with a text layer) isn't a
+    // figure; on a page without text (a cover, a plate) it's the page.
     let page_area = text.width * text.height;
-    regions.retain(|r| (r.x1 - r.x0) * (r.y1 - r.y0) < page_area * 0.7);
+    let has_words = text
+        .glyphs
+        .iter()
+        .filter(|g| g.ch.is_alphanumeric())
+        .count()
+        >= 20;
+    if has_words {
+        regions.retain(|r| (r.x1 - r.x0) * (r.y1 - r.y0) < page_area * 0.7);
+    }
+    // A shaded or framed box of running text (a note, a sidebar) stays
+    // text; a figure's own words are short labels.
+    regions.retain(|r| {
+        let inside = lines.iter().filter(|l| {
+            let (x, y) = ((l.x0 + l.x1) / 2.0, (l.top + l.bottom) / 2.0);
+            r.contains(x, y)
+        });
+        let (mut long, mut all, mut long_lines) = (0usize, 0usize, 0usize);
+        for l in inside {
+            all += l.chars;
+            if l.chars >= 40 {
+                long += l.chars;
+                long_lines += 1;
+            }
+        }
+        !(long_lines >= 2 && long * 10 >= all * 6)
+    });
     regions.extend(tables);
     // Merge overlaps (a table next to a drawn frame, say).
     let mut merged: Vec<Region> = Vec::new();
@@ -177,8 +203,7 @@ pub fn reflow_document(doc: &PdfDocument, title: &str) -> Option<ReflowedBook> {
             let name = format!("images/p{i}-{k}.png");
             images.push((format!("OEBPS/{name}"), png));
             text.figures.push(PageFigure {
-                top: r.y0,
-                width_pt: r.x1 - r.x0,
+                region: r,
                 src: name,
             });
         }

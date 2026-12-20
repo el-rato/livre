@@ -11,17 +11,17 @@ use std::path::{Path, PathBuf};
 use livre_core::Locator;
 use livre_epub::EpubBook;
 use livre_epub::write::{NewBook, NewTocEntry, build_epub};
-use livre_layout::{ReadingStyle, Viewport};
+use livre_layout::{Chapter, ReadingStyle, Viewport};
 use livre_pdf::PdfDocument;
 use livre_pdf::figures::reflow_document;
 use livre_pdf::reflow::page_anchor;
-use livre_render::Theme;
+use livre_render::{Mark, Theme};
 
 use super::epub::EpubSource;
 use super::{Labels, PageBuf, PageSource, Pos};
 
 /// Bump when reflow output changes, so cached books are rebuilt.
-const REFLOW_VERSION: u32 = 4;
+const REFLOW_VERSION: u32 = 10;
 
 pub struct ReflowSource {
     epub: EpubSource,
@@ -184,6 +184,10 @@ impl PageSource for ReflowSource {
         let Some(Locator::Epub { spine, offset }) = self.epub.locator(pos) else {
             return None;
         };
+        self.text_locator(spine, offset)
+    }
+
+    fn text_locator(&self, spine: usize, offset: usize) -> Option<Locator> {
         let chapter = self.epub.chapter_if_laid_out(spine)?;
         let mut marks: Vec<(usize, usize)> = chapter
             .anchors
@@ -217,6 +221,36 @@ impl PageSource for ReflowSource {
 
     fn render(&mut self, pos: Pos) -> PageBuf {
         self.epub.render(pos)
+    }
+
+    fn render_marked(&mut self, pos: Pos, marks: &[Mark]) -> PageBuf {
+        self.epub.render_marked(pos, marks)
+    }
+
+    fn text_chapter(&mut self, section: usize) -> Option<&Chapter> {
+        self.epub.text_chapter(section)
+    }
+
+    fn chapter_ready(&self, section: usize) -> Option<&Chapter> {
+        self.epub.chapter_ready(section)
+    }
+
+    fn text_point(&mut self, loc: Locator) -> Option<(usize, usize)> {
+        let Locator::Pdf { page, y } = loc else {
+            return None;
+        };
+        let (spine, start, end) = self.page_span(page)?;
+        Some((
+            spine,
+            start + (end - start) * usize::from(y.min(1000)) / 1000,
+        ))
+    }
+
+    fn section_of(&self, loc: &Locator) -> Option<usize> {
+        match *loc {
+            Locator::Pdf { page, .. } => self.page_spine.get(page).copied(),
+            Locator::Epub { .. } => None,
+        }
     }
 
     fn progress(&self, pos: Pos) -> f32 {

@@ -5,7 +5,7 @@
 use livre_core::Locator;
 use livre_epub::{EpubBook, resolve_path};
 use livre_layout::{Chapter, LayoutEngine, ReadingStyle, Resources, Viewport};
-use livre_render::{PageRenderer, RenderedPage, Theme};
+use livre_render::{Mark, PageRenderer, RenderedPage, Theme};
 
 use super::{Labels, PageBuf, PageSource, Pos};
 
@@ -178,17 +178,24 @@ impl PageSource for EpubSource {
     }
 
     fn render(&mut self, pos: Pos) -> PageBuf {
+        self.render_marked(pos, &[])
+    }
+
+    fn render_marked(&mut self, pos: Pos, marks: &[Mark]) -> PageBuf {
         // Pages of the next or previous chapter can be asked for before the
         // background layout reaches them (e.g. preloading across a chapter
         // boundary), so lay the chapter out here if needed.
         self.chapter(pos.0);
         let book = &self.book;
         let chapter = self.chapters[pos.0].as_ref().expect("laid out just above");
-        let page: RenderedPage =
-            self.renderer
-                .render(chapter, pos.1, self.scale, &self.theme, &|p| {
-                    book.read(p).ok()
-                });
+        let page: RenderedPage = self.renderer.render_marked(
+            chapter,
+            pos.1,
+            self.scale,
+            &self.theme,
+            &|p| book.read(p).ok(),
+            marks,
+        );
         PageBuf::clone_from_slice(&page.rgba, page.width, page.height)
     }
 
@@ -294,5 +301,34 @@ impl PageSource for EpubSource {
 
     fn page_size(&self) -> (f32, f32) {
         (self.viewport.width, self.viewport.height)
+    }
+
+    fn text_chapter(&mut self, section: usize) -> Option<&Chapter> {
+        (section < self.chapters.len()).then(|| self.chapter(section))
+    }
+
+    fn chapter_ready(&self, section: usize) -> Option<&Chapter> {
+        self.chapter_if_laid_out(section)
+    }
+
+    fn text_locator(&self, section: usize, offset: usize) -> Option<Locator> {
+        Some(Locator::Epub {
+            spine: section,
+            offset,
+        })
+    }
+
+    fn text_point(&mut self, loc: Locator) -> Option<(usize, usize)> {
+        match loc {
+            Locator::Epub { spine, offset } if spine < self.chapters.len() => Some((spine, offset)),
+            _ => None,
+        }
+    }
+
+    fn section_of(&self, loc: &Locator) -> Option<usize> {
+        match *loc {
+            Locator::Epub { spine, .. } if spine < self.chapters.len() => Some(spine),
+            _ => None,
+        }
     }
 }

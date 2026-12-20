@@ -83,6 +83,8 @@ pub struct ReaderPrefs {
     pub pdf_spread: bool,
     /// Page view: one continuous scrolling list instead of page turns.
     pub pdf_scroll: bool,
+    /// Read-aloud speed (1 = normal).
+    pub speech_rate: f32,
 }
 
 impl Default for ReaderPrefs {
@@ -99,6 +101,7 @@ impl Default for ReaderPrefs {
             pdf_zoom: 1.0,
             pdf_spread: true,
             pdf_scroll: false,
+            speech_rate: 1.0,
         }
     }
 }

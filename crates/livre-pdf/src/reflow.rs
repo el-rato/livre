@@ -29,8 +29,8 @@ pub struct PageText {
 /// A picture cut from the page (figure or table), already saved as `src`.
 #[derive(Clone, Debug)]
 pub struct PageFigure {
-    pub top: f32,
-    pub width_pt: f32,
+    /// Where it is on the page; text inside it is part of the picture.
+    pub region: Region,
     /// Path relative to the chapter documents.
     pub src: String,
 }
@@ -113,12 +113,18 @@ pub(crate) enum Piece {
 pub(crate) struct Line {
     page: usize,
     pieces: Vec<Piece>,
-    x0: f32,
-    x1: f32,
-    top: f32,
-    bottom: f32,
+    pub(crate) x0: f32,
+    pub(crate) x1: f32,
+    pub(crate) top: f32,
+    pub(crate) bottom: f32,
     size: f32,
-    chars: usize,
+    pub(crate) chars: usize,
+    /// How many of `chars` are monospaced.
+    mono: usize,
+    /// A contents or index entry with its page number: a line of its own.
+    entry: bool,
+    /// For an entry: how deep it sits (0 = outermost on its page).
+    level: u8,
 }
 
 impl Line {
@@ -132,6 +138,9 @@ impl Line {
             bottom: f32::MIN,
             size: 0.0,
             chars: 0,
+            mono: 0,
+            entry: false,
+            level: 0,
         }
     }
 
@@ -234,6 +243,7 @@ pub(crate) fn page_lines(page: usize, text: &PageText) -> Vec<Line> {
         let ch = if g.ch == '\u{2}' { '-' } else { g.ch };
         line.push_char(ch, g.bold, g.italic);
         line.chars += 1;
+        line.mono += usize::from(g.mono);
         line.x0 = line.x0.min(g.x0);
         line.x1 = line.x1.max(g.x1);
         line.top = line.top.min(g.y0);
@@ -250,6 +260,7 @@ pub(crate) fn page_lines(page: usize, text: &PageText) -> Vec<Line> {
 /// (returned as regions, their lines removed). Pages where many rows have
 /// two cells are two-column: read the left column, then the right.
 pub(crate) fn arrange(lines: Vec<Line>) -> (Vec<Line>, Vec<Region>) {
+    let lines = join_numbered_entries(lines);
     let mut rows: Vec<Vec<usize>> = Vec::new();
     for (i, l) in lines.iter().enumerate() {
         let tol = l.size.max(1.0) * 0.35;
@@ -309,6 +320,12 @@ pub(crate) fn arrange(lines: Vec<Line>) -> (Vec<Line>, Vec<Region>) {
     let pairs: Vec<(f32, f32)> = rows
         .iter()
         .filter(|r| r.len() == 2 && !r.iter().any(|&i| in_table(&lines[i])))
+        // Two columns of text: both cells read as text, of similar width.
+        .filter(|r| {
+            let (a, b) = (&lines[r[0]], &lines[r[1]]);
+            let (wa, wb) = (a.x1 - a.x0, b.x1 - b.x0);
+            a.chars >= 12 && b.chars >= 12 && wa < wb * 2.5 && wb < wa * 2.5
+        })
         .map(|r| {
             let (a, b) = (&lines[r[0]], &lines[r[1]]);
             let (left, right) = if a.x0 < b.x0 { (a, b) } else { (b, a) };
@@ -320,7 +337,31 @@ pub(crate) fn arrange(lines: Vec<Line>) -> (Vec<Line>, Vec<Region>) {
         .iter()
         .filter(|r| !r.iter().any(|&i| in_table(&lines[i])))
         .count();
-    let mut kept: Vec<Line> = lines.iter().filter(|l| !in_table(l)).cloned().collect();
+    // Top to bottom, row by row, left to right within a row: PDFs may store
+    // text in any order (a contents page: titles first, then the numbers).
+    let mut rank = vec![0usize; lines.len()];
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by(|&a, &b| {
+        let top = |r: usize| {
+            rows[r]
+                .iter()
+                .map(|&i| lines[i].top)
+                .fold(f32::MAX, f32::min)
+        };
+        top(a).total_cmp(&top(b))
+    });
+    for (k, &r) in order.iter().enumerate() {
+        for &i in &rows[r] {
+            rank[i] = k;
+        }
+    }
+    let mut idx: Vec<usize> = (0..lines.len()).filter(|&i| !in_table(&lines[i])).collect();
+    idx.sort_by(|&a, &b| {
+        rank[a]
+            .cmp(&rank[b])
+            .then(lines[a].x0.total_cmp(&lines[b].x0))
+    });
+    let mut kept: Vec<Line> = idx.into_iter().map(|i| lines[i].clone()).collect();
     if pairs.len() >= 4 && pairs.len() * 10 >= text_rows * 3 {
         let mut mids: Vec<f32> = pairs.iter().map(|(l, r)| (l + r) / 2.0).collect();
         mids.sort_by(f32::total_cmp);
@@ -355,6 +396,145 @@ pub(crate) fn arrange(lines: Vec<Line>) -> (Vec<Line>, Vec<Region>) {
     (kept, tables)
 }
 
+/// Contents and index pages set each entry's page number apart on the same
+/// row ("Replication . . . . 145"): join them into one line, marked as an
+/// entry, so they don't look like two columns or merge into a paragraph.
+fn join_numbered_entries(lines: Vec<Line>) -> Vec<Line> {
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        let tol = l.size.max(1.0) * 0.35;
+        match rows
+            .iter_mut()
+            .find(|r| (lines[r[0]].bottom - l.bottom).abs() < tol)
+        {
+            Some(r) => r.push(i),
+            None => rows.push(vec![i]),
+        }
+    }
+    let mut merged: Vec<Option<Line>> = lines.into_iter().map(Some).collect();
+    for row in rows.iter().filter(|r| r.len() == 2) {
+        let (a, b) = (row[0], row[1]);
+        let (Some(la), Some(lb)) = (&merged[a], &merged[b]) else {
+            continue;
+        };
+        let (left, right) = if la.x0 <= lb.x0 { (a, b) } else { (b, a) };
+        let number = merged[right].as_ref().map(Line::text).unwrap_or_default();
+        if !is_page_number(&number) || merged[left].as_ref().is_some_and(|l| l.chars < 2) {
+            continue;
+        }
+        let right_line = merged[right].take().expect("checked");
+        let left_line = merged[left].as_mut().expect("checked");
+        left_line.push_char(' ', false, false);
+        left_line.pieces.extend(right_line.pieces);
+        left_line.x1 = left_line.x1.max(right_line.x1);
+        left_line.chars += right_line.chars;
+        left_line.entry = true;
+    }
+    let mut lines: Vec<Line> = merged.into_iter().flatten().collect();
+    // "About this Book. . . . . . xiii" on one line.
+    for l in &mut lines {
+        let text = l.text();
+        let t = text.trim_end();
+        let number = t.rsplit(' ').next().unwrap_or("");
+        let leader = t.contains(". . .") || t.contains("....");
+        if leader && is_page_number(number) && t.len() > number.len() {
+            l.entry = true;
+        }
+    }
+    lines
+}
+
+/// An entry without its trailing page number ("Replication 145").
+fn strip_page_number(mut pieces: Vec<Piece>) -> Vec<Piece> {
+    // The number in a piece of its own (set in another font, say).
+    if let Some(i) = pieces.iter().rposition(|p| matches!(p, Piece::Text { .. }))
+        && let Piece::Text { text, .. } = &pieces[i]
+        && is_page_number(text)
+        && pieces[..i]
+            .iter()
+            .any(|p| matches!(p, Piece::Text { text, .. } if !text.trim().is_empty()))
+    {
+        pieces.remove(i);
+        while let Some(Piece::Text { text, .. }) = pieces.last_mut() {
+            let keep = text.trim_end().len();
+            text.truncate(keep);
+            if !text.is_empty() {
+                break;
+            }
+            pieces.pop();
+        }
+        return pieces;
+    }
+    let Some(Piece::Text { text, .. }) = pieces
+        .iter_mut()
+        .rev()
+        .find(|p| matches!(p, Piece::Text { .. }))
+    else {
+        return pieces;
+    };
+    let trimmed = text.trim_end();
+    if let Some((head, number)) = trimmed.rsplit_once(' ')
+        && is_page_number(number)
+        && !head.trim().is_empty()
+    {
+        let keep = head.trim_end().len();
+        text.truncate(keep);
+    }
+    pieces
+}
+
+/// Dot leaders (". . . . ." or "......") become one space.
+fn strip_leaders(pieces: &[Piece]) -> Vec<Piece> {
+    pieces
+        .iter()
+        .map(|p| match p {
+            Piece::Text { text, bold, italic } => {
+                let mut out = String::with_capacity(text.len());
+                let mut run = String::new();
+                for c in text.chars() {
+                    if c == '.' || (c == ' ' && !run.is_empty()) {
+                        run.push(c);
+                        continue;
+                    }
+                    if run.matches('.').count() >= 3 {
+                        out.push(' ');
+                    } else {
+                        out.push_str(&run);
+                    }
+                    run.clear();
+                    out.push(c);
+                }
+                if run.matches('.').count() >= 3 {
+                    out.push(' ');
+                } else {
+                    out.push_str(&run);
+                }
+                // The space before the leader and the one replacing it.
+                while out.contains("  ") {
+                    out = out.replace("  ", " ");
+                }
+                Piece::Text {
+                    text: out,
+                    bold: *bold,
+                    italic: *italic,
+                }
+            }
+            other => other.clone(),
+        })
+        .collect()
+}
+
+/// "Figure 2-1.", "Example 3.4", "Table 5": a caption, which starts a block.
+fn starts_with_caption(text: &str) -> bool {
+    let t = text.trim_start();
+    ["Figure ", "Example ", "Table ", "Listing ", "Fig. "]
+        .iter()
+        .any(|k| {
+            t.strip_prefix(k)
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+        })
+}
+
 /// "Page 12", "12", "xiv", "— 3 —": nothing a reader needs.
 fn is_page_number(text: &str) -> bool {
     let t: String = text
@@ -366,6 +546,16 @@ fn is_page_number(text: &str) -> bool {
     !t.is_empty()
         && t.len() <= 8
         && (t.chars().all(|c| c.is_ascii_digit()) || t.chars().all(|c| "ivxlcdm".contains(c)))
+}
+
+/// "12 | Chapter 1: Title" or "Section Name | 13": a running head with its
+/// page number.
+fn is_numbered_head(text: &str) -> bool {
+    let mut parts = text.split('|').map(str::trim);
+    let (Some(a), Some(b), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    (is_page_number(a) && !b.is_empty()) || (is_page_number(b) && !a.is_empty())
 }
 
 /// Header/footer text with its numbers blanked, to spot repeats.
@@ -393,7 +583,8 @@ fn drop_running_lines(pages: &mut [Vec<Line>], sizes: &[(f32, f32)]) {
             *counts.entry(running_key(&line.text())).or_default() += 1;
         }
     }
-    let repeats = (pages.len() / 8).max(3);
+    // A chapter's running head repeats on its pages only: a few is enough.
+    let repeats = (pages.len() / 8).clamp(3, 6);
     for (lines, &(_, h)) in pages.iter_mut().zip(sizes) {
         lines.retain(|line| {
             if !band(line, h) {
@@ -401,6 +592,7 @@ fn drop_running_lines(pages: &mut [Vec<Line>], sizes: &[(f32, f32)]) {
             }
             let text = line.text();
             !(is_page_number(&text)
+                || is_numbered_head(&text)
                 || counts.get(&running_key(&text)).copied().unwrap_or(0) >= repeats)
         });
     }
@@ -428,11 +620,13 @@ enum Block {
     Para {
         pieces: Vec<Piece>,
         page: usize,
+        /// A contents entry, and its depth.
+        entry: Option<u8>,
     },
+    /// Code (a monospaced run of lines): kept line by line, indented.
+    Code { lines: Vec<CodeLine>, page: usize },
     /// A page with no text: keeps its anchor.
-    Marker {
-        page: usize,
-    },
+    Marker { page: usize },
     /// A picture cut from the page; width in ems of body text.
     Figure {
         page: usize,
@@ -446,9 +640,26 @@ impl Block {
         match self {
             Block::Heading { page, .. }
             | Block::Para { page, .. }
+            | Block::Code { page, .. }
             | Block::Marker { page }
             | Block::Figure { page, .. } => *page,
         }
+    }
+}
+
+#[derive(Debug)]
+struct CodeLine {
+    text: String,
+    x0: f32,
+    x1: f32,
+    top: f32,
+    /// Width of one character.
+    advance: f32,
+}
+
+impl Line {
+    fn is_code(&self) -> bool {
+        self.chars >= 1 && self.mono * 3 >= self.chars * 2
     }
 }
 
@@ -489,9 +700,29 @@ pub fn reflow(pages: &[PageText], outline: &[OutlineEntry], title: &str) -> Refl
     let mut lines: Vec<Vec<Line>> = pages
         .iter()
         .enumerate()
-        .map(|(i, p)| arrange(page_lines(i, p)).0)
+        .map(|(i, p)| {
+            let mut lines = arrange(page_lines(i, p)).0;
+            // Labels inside a diagram are in its picture already.
+            lines.retain(|l| {
+                let (x, y) = ((l.x0 + l.x1) / 2.0, (l.top + l.bottom) / 2.0);
+                !p.figures.iter().any(|f| f.region.contains(x, y))
+            });
+            lines
+        })
         .collect();
     drop_running_lines(&mut lines, &sizes);
+    // Contents entries: depth from their indent on the page.
+    for page_lines in &mut lines {
+        let left = page_lines
+            .iter()
+            .filter(|l| l.entry)
+            .map(|l| l.x0)
+            .fold(f32::MAX, f32::min);
+        for l in page_lines.iter_mut().filter(|l| l.entry) {
+            let step = l.size.max(1.0) * 1.2;
+            l.level = ((l.x0 - left) / step).round().clamp(0.0, 3.0) as u8;
+        }
+    }
 
     let body = mode(lines.iter().flatten().map(|l| (l.size, l.chars)), 0.5).unwrap_or(10.0);
     // Heading sizes, biggest first → h1, h2, h3.
@@ -512,9 +743,11 @@ pub fn reflow(pages: &[PageText], outline: &[OutlineEntry], title: &str) -> Refl
     let spaced = spaced_paragraphs(&lines, body);
     let mut blocks: Vec<Block> = Vec::new();
     // The paragraph being built, and its last line.
-    let mut open: Option<(Vec<Piece>, usize, Line, bool)> = None; // pieces, page, last, heading
-    let flush = |open: &mut Option<(Vec<Piece>, usize, Line, bool)>, blocks: &mut Vec<Block>| {
-        if let Some((pieces, page, last, heading)) = open.take() {
+    // The open block: pieces, page, last line, heading?, right edge so far.
+    let mut open: Option<(Vec<Piece>, usize, Line, bool, f32)> = None;
+    let flush = |open: &mut Option<(Vec<Piece>, usize, Line, bool, f32)>,
+                 blocks: &mut Vec<Block>| {
+        if let Some((pieces, page, last, heading, _)) = open.take() {
             blocks.push(if heading {
                 Block::Heading {
                     level: level_of(last.size),
@@ -522,7 +755,11 @@ pub fn reflow(pages: &[PageText], outline: &[OutlineEntry], title: &str) -> Refl
                     page,
                 }
             } else {
-                Block::Para { pieces, page }
+                Block::Para {
+                    pieces,
+                    page,
+                    entry: last.entry.then_some(last.level),
+                }
             });
         }
     };
@@ -533,7 +770,7 @@ pub fn reflow(pages: &[PageText], outline: &[OutlineEntry], title: &str) -> Refl
         let mut anchor_pending = true;
         let mut place_figures =
             |until: f32, open: &mut Option<_>, blocks: &mut Vec<Block>, anchor: &mut bool| {
-                while let Some(f) = figures.next_if(|f| f.top < until) {
+                while let Some(f) = figures.next_if(|f| f.region.y0 < until) {
                     flush(open, blocks);
                     if std::mem::take(anchor) {
                         blocks.push(Block::Marker { page });
@@ -541,7 +778,7 @@ pub fn reflow(pages: &[PageText], outline: &[OutlineEntry], title: &str) -> Refl
                     blocks.push(Block::Figure {
                         page,
                         src: f.src.clone(),
-                        width_em: f.width_pt / body,
+                        width_em: (f.region.x1 - f.region.x0) / body,
                     });
                 }
             };
@@ -555,17 +792,52 @@ pub fn reflow(pages: &[PageText], outline: &[OutlineEntry], title: &str) -> Refl
         }
         for line in page_lines {
             place_figures(line.top, &mut open, &mut blocks, &mut anchor_pending);
+            if line.is_code() {
+                flush(&mut open, &mut blocks);
+                if std::mem::take(&mut anchor_pending) {
+                    blocks.push(Block::Marker { page });
+                }
+                let text = line.text();
+                let advance = (line.x1 - line.x0) / text.chars().count().max(1) as f32;
+                let code = CodeLine {
+                    advance,
+                    x0: line.x0,
+                    x1: line.x1,
+                    top: line.top,
+                    text,
+                };
+                match blocks.last_mut() {
+                    // Split at a wide gap (an aligned comment): same row.
+                    Some(Block::Code { lines, .. })
+                        if lines.last().is_some_and(|l| {
+                            (l.top - code.top).abs() < line.size * 0.3 && code.x0 > l.x1
+                        }) =>
+                    {
+                        let prev = lines.last_mut().expect("checked");
+                        let gap = ((code.x0 - prev.x1) / prev.advance.max(0.1)).round() as usize;
+                        prev.text.extend(std::iter::repeat_n(' ', gap.clamp(1, 40)));
+                        prev.text.push_str(&code.text);
+                        prev.x1 = code.x1;
+                    }
+                    Some(Block::Code { lines, .. }) => lines.push(code),
+                    _ => blocks.push(Block::Code {
+                        lines: vec![code],
+                        page,
+                    }),
+                }
+                continue;
+            }
             let heading = line.size >= body * 1.15 && line.chars <= 160;
             let starts_new = match &open {
                 None => true,
-                Some((_, _, last, last_heading)) => breaks(
+                Some((_, _, last, last_heading, right)) => breaks(
                     last,
                     *last_heading,
                     &line,
                     heading,
                     col.as_ref(),
-                    body,
-                    spaced,
+                    BookText { body, spaced },
+                    *right,
                 ),
             };
             if starts_new {
@@ -576,10 +848,12 @@ pub fn reflow(pages: &[PageText], outline: &[OutlineEntry], title: &str) -> Refl
                     anchor_pending = false;
                 }
                 pieces.extend(line.pieces.iter().cloned());
-                open = Some((pieces, page, line, heading));
-            } else if let Some((pieces, _, last, _)) = open.as_mut() {
+                let right = line.x1;
+                open = Some((pieces, page, line, heading, right));
+            } else if let Some((pieces, _, last, _, right)) = open.as_mut() {
                 join_into(pieces, &line, anchor_pending.then_some(page));
                 anchor_pending = false;
+                *right = right.max(line.x1);
                 *last = line;
             }
         }
@@ -590,6 +864,15 @@ pub fn reflow(pages: &[PageText], outline: &[OutlineEntry], title: &str) -> Refl
     split_chapters(blocks, outline, pages.len(), title)
 }
 
+/// Measurements of the whole book's text.
+#[derive(Clone, Copy)]
+struct BookText {
+    /// Body type size.
+    body: f32,
+    /// Paragraphs are set apart by space.
+    spaced: bool,
+}
+
 /// Does `next` start a new block after `last`?
 fn breaks(
     last: &Line,
@@ -597,9 +880,10 @@ fn breaks(
     next: &Line,
     heading: bool,
     col: Option<&Column>,
-    body: f32,
-    spaced: bool,
+    book: BookText,
+    para_right: f32,
 ) -> bool {
+    let BookText { body, spaced } = book;
     if heading != last_heading {
         return true;
     }
@@ -611,7 +895,26 @@ fn breaks(
     let Some(col) = col else {
         return next.page != last.page;
     };
+    // A new list item, or a contents entry, starts a new block.
+    let next_text = next.text();
+    // A word broken over the line end carries on, whatever else.
+    let last_text = last.text();
+    let mut tail = last_text.trim_end().chars().rev();
+    if matches!(tail.next(), Some('-' | '\u{AD}' | '\u{2010}'))
+        && tail.next().is_some_and(char::is_alphabetic)
+        && next_text.starts_with(char::is_lowercase)
+        && !last.entry
+    {
+        return false;
+    }
+    if last.entry || next.entry || starts_with_bullet(&next_text) || starts_with_caption(&next_text)
+    {
+        return true;
+    }
     let indented = next.x0 > col.left + size * 0.8 && next.x0 < col.left + size * 6.0;
+    if indented && continues_indented_block(last, next, col, size, para_right) {
+        return false;
+    }
     // A line ends early when its paragraph ends, or when the next word
     // didn't fit (ragged-right text): only the first means a break.
     let last_short = next_word_fits(last, next, col.right);
@@ -630,6 +933,61 @@ fn breaks(
     // Books that space their paragraphs say so with the space; a short line
     // there is just ragged-right text.
     gap || indented || (last_short && !spaced)
+}
+
+/// "• ", "– ", "1. ", "a) ": the start of a list item.
+fn starts_with_bullet(text: &str) -> bool {
+    let t = text.trim_start();
+    let mut chars = t.chars();
+    match chars.next() {
+        Some('•' | '◦' | '▪' | '‣' | '·' | '∙' | '–' | '—' | '*') => {
+            chars.next().is_some_and(char::is_whitespace)
+        }
+        Some(c) if c.is_ascii_digit() || c.is_ascii_lowercase() => {
+            let mark: String = t
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric())
+                .collect();
+            let rest = &t[mark.len()..];
+            let numbered = mark.chars().all(|c| c.is_ascii_digit()) && mark.len() <= 3;
+            let lettered = mark.len() == 1 && mark.chars().all(|c| c.is_ascii_lowercase());
+            (numbered || lettered) && (rest.starts_with(". ") || rest.starts_with(") "))
+        }
+        _ => false,
+    }
+}
+
+/// Is indented `next` the next line of an indented block (a wrapped list
+/// item, a definition, an epigraph) rather than a new indented paragraph?
+/// Yes when `last` is part of such a block, runs on to the block's right
+/// edge, and `next` sits at the same indent or deeper (under the item text).
+fn continues_indented_block(
+    last: &Line,
+    next: &Line,
+    col: &Column,
+    size: f32,
+    para_right: f32,
+) -> bool {
+    let last_text = last.text();
+    let in_block = last.x0 > col.left + size * 0.8 || starts_with_bullet(&last_text);
+    if !in_block || next.x0 < last.x0 - size * 0.5 {
+        return false;
+    }
+    if next.page == last.page {
+        let pitch = next.top - last.top;
+        if pitch > col.pitch * 1.45 || pitch < 0.0 {
+            return false;
+        }
+    }
+    // A line ending a sentence short of the margin ends its paragraph
+    // (one-line paragraphs of dialogue, say).
+    let ends_sentence = last_text
+        .trim_end()
+        .ends_with(['.', '!', '?', '"', '\u{201D}']);
+    if ends_sentence && last.x1 < col.right - size * 2.0 {
+        return false;
+    }
+    !next_word_fits(last, next, para_right.max(next.x1))
 }
 
 /// Does the book separate paragraphs with vertical space? Then a short
@@ -672,17 +1030,26 @@ fn next_word_fits(last: &Line, next: &Line, right: f32) -> bool {
 /// was hyphenated across the line end.
 fn join_into(pieces: &mut Vec<Piece>, line: &Line, anchor: Option<usize>) {
     let first = line.text().chars().next();
+    // A trailing space in a piece of its own (after italics, say).
+    while let Some(Piece::Text { text, .. }) = pieces.last()
+        && text.trim().is_empty()
+    {
+        pieces.pop();
+    }
     if let Some(Piece::Text { text, .. }) = pieces
         .iter_mut()
         .rev()
         .find(|p| matches!(p, Piece::Text { .. }))
     {
-        let mut chars = text.chars().rev();
+        let trimmed = text.trim_end().len();
+        let mut chars = text[..trimmed].chars().rev();
         let (last, before) = (chars.next(), chars.next());
-        if matches!(last, Some('-' | '\u{AD}'))
+        // '-', a soft hyphen, or U+2010 HYPHEN (what many publishers use).
+        if matches!(last, Some('-' | '\u{AD}' | '\u{2010}'))
             && before.is_some_and(char::is_alphabetic)
             && first.is_some_and(char::is_lowercase)
         {
+            text.truncate(trimmed);
             text.pop();
         } else if !text.ends_with(' ') {
             text.push(' ');
@@ -740,6 +1107,23 @@ fn split_chapters(
     }
     if cuts.first().is_none_or(|(c, _)| *c > 0) {
         cuts.insert(0, (0, None));
+    }
+    // A chapter with nothing to show (blank pages, page markers) would be an
+    // empty page: fold it into the next one (the last into the one before).
+    let mut k = 0;
+    while cuts.len() > 1 && k < cuts.len() {
+        let end = cuts.get(k + 1).map_or(blocks.len(), |c| c.0);
+        if blocks[cuts[k].0..end]
+            .iter()
+            .any(|b| !matches!(b, Block::Marker { .. }))
+        {
+            k += 1;
+        } else if k + 1 < cuts.len() {
+            cuts[k + 1].0 = cuts[k].0;
+            cuts.remove(k);
+        } else {
+            cuts.remove(k);
+        }
     }
 
     let mut chapters = Vec::new();
@@ -816,7 +1200,7 @@ fn split_chapters(
 fn anchors(b: &Block) -> Vec<usize> {
     match b {
         Block::Marker { page } => vec![*page],
-        Block::Figure { .. } => Vec::new(),
+        Block::Figure { .. } | Block::Code { .. } => Vec::new(),
         Block::Heading { pieces, .. } | Block::Para { pieces, .. } => pieces
             .iter()
             .filter_map(|p| match p {
@@ -894,13 +1278,53 @@ fn write_block(out: &mut String, b: &Block) {
             write_pieces(out, pieces);
             let _ = writeln!(out, "</h{level}>");
         }
-        Block::Para { pieces, .. } => {
+        Block::Para {
+            pieces,
+            entry: None,
+            ..
+        } => {
             out.push_str("<p>");
             write_pieces(out, pieces);
             out.push_str("</p>\n");
         }
+        Block::Para {
+            pieces,
+            entry: Some(level),
+            ..
+        } => {
+            // A contents entry: tight, indented by depth, without the dot
+            // leaders or the printed page number (pages differ here).
+            let style = if *level == 0 {
+                "margin: 0.9em 0 0.25em 0; text-indent: 0; font-weight: 600".to_string()
+            } else {
+                format!(
+                    "margin: 0.15em 0 0.15em {:.1}em; text-indent: 0",
+                    1.4 * f32::from(*level)
+                )
+            };
+            let _ = write!(out, "<p style=\"{style}\">");
+            write_pieces(out, &strip_page_number(strip_leaders(pieces)));
+            out.push_str("</p>\n");
+        }
         Block::Marker { page } => {
             let _ = writeln!(out, "<div id=\"{}\"></div>", page_anchor(*page));
+        }
+        Block::Code { lines, .. } => {
+            // Indents from the left edges, in characters.
+            let left = lines.iter().map(|l| l.x0).fold(f32::MAX, f32::min);
+            let mut advances: Vec<f32> = lines.iter().map(|l| l.advance).collect();
+            advances.sort_by(f32::total_cmp);
+            let advance = advances[advances.len() / 2].max(0.1);
+            out.push_str("<pre style=\"font-size: 0.85em; margin: 0.8em 0\">");
+            for (i, l) in lines.iter().enumerate() {
+                if i > 0 {
+                    out.push('\n');
+                }
+                let indent = ((l.x0 - left) / advance).round() as usize;
+                out.extend(std::iter::repeat_n(' ', indent.min(40)));
+                escape(out, &l.text);
+            }
+            out.push_str("</pre>\n");
         }
         Block::Figure { src, width_em, .. } => {
             out.push_str("<div class=\"pdf-figure\" style=\"margin: 0.9em 0\"><img src=\"");
@@ -949,6 +1373,7 @@ mod tests {
                         size,
                         bold: false,
                         italic: false,
+                        mono: false,
                         generated: false,
                     });
                 }
@@ -1005,6 +1430,31 @@ mod tests {
         assert!(x.contains("mmmm <span id=\"pdf-p1\"></span>aaaa"), "{x}");
         assert!(!x.contains(">1<"), "page number dropped: {x}");
         assert_eq!(out.page_chapter, [0, 0]);
+    }
+
+    #[test]
+    fn blank_chapters_fold_into_the_next() {
+        // A "Cover" entry on a page with no text, then two real chapters.
+        let mut pages = vec![PageText {
+            width: 612.0,
+            height: 792.0,
+            ..PageText::default()
+        }];
+        pages.extend((0..3).map(|_| page(&[(FULL, 10.0, 72.0), ("end.", 10.0, 72.0)])));
+        let entry = |title: &str, page| OutlineEntry {
+            title: title.into(),
+            depth: 0,
+            page: Some(page),
+        };
+        let outline = [entry("Cover", 0), entry("One", 1), entry("Two", 3)];
+        let out = reflow(&pages, &outline, "Book");
+        let titles: Vec<&str> = out.chapters.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["One", "Two"]);
+        assert!(
+            out.chapters[0].xhtml.contains("id=\"pdf-p0\""),
+            "page 0 still has its anchor"
+        );
+        assert_eq!(out.page_chapter, [0, 0, 0, 1]);
     }
 
     #[test]
@@ -1082,6 +1532,7 @@ mod tests {
                     size: 10.0,
                     bold: false,
                     italic: false,
+                    mono: false,
                     generated: false,
                 });
             }
@@ -1146,8 +1597,12 @@ mod tests {
         run(&mut after, "After the figure.", 72.0, 400.0);
         p.glyphs.extend(after);
         p.figures.push(PageFigure {
-            top: 200.0,
-            width_pt: 300.0,
+            region: Region {
+                x0: 72.0,
+                y0: 200.0,
+                x1: 372.0,
+                y1: 300.0,
+            },
             src: "images/p0-0.png".into(),
         });
         let out = reflow(&[p], &[], "Book");
@@ -1159,6 +1614,151 @@ mod tests {
         );
         assert!(end < fig && fig < after, "{x}");
         assert!(x.contains("width: 30.00em"), "300 pt at 10 pt body: {x}");
+    }
+
+    fn mono_run(glyphs: &mut Vec<Glyph>, text: &str, x: f32, y: f32) {
+        let from = glyphs.len();
+        run(glyphs, text, x, y);
+        for g in &mut glyphs[from..] {
+            g.mono = true;
+        }
+    }
+
+    fn one_page(glyphs: Vec<Glyph>) -> String {
+        let text = PageText {
+            width: 612.0,
+            height: 792.0,
+            glyphs,
+            figures: Vec::new(),
+        };
+        reflow(&[text], &[], "Book").chapters[0].xhtml.clone()
+    }
+
+    #[test]
+    fn contents_pages_keep_entries_in_order() {
+        // Stored titles first, then all the numbers (as many PDFs do).
+        let mut glyphs = Vec::new();
+        let entries = [
+            "Thinking About Data",
+            "Reliability",
+            "Hardware faults",
+            "Software errors",
+        ];
+        for (i, e) in entries.iter().enumerate() {
+            run(
+                &mut glyphs,
+                &format!("{e} . . . . . ."),
+                90.0,
+                100.0 + i as f32 * 14.0,
+            );
+        }
+        for i in 0..entries.len() {
+            run(
+                &mut glyphs,
+                &(i * 2 + 2).to_string(),
+                500.0,
+                100.0 + i as f32 * 14.0,
+            );
+        }
+        run(
+            &mut glyphs,
+            "1. Reliable Applications. . . . . . . 1",
+            72.0,
+            86.0,
+        );
+        let x = one_page(glyphs);
+        let at = |s: &str| x.find(s).unwrap_or_else(|| panic!("{s} missing: {x}"));
+        assert!(at("1. Reliable Applications</p>") < at("Thinking"), "{x}");
+        assert!(at("Thinking About Data</p>") < at("Reliability</p>"), "{x}");
+        assert!(at("Reliability</p>") < at("Hardware faults</p>"), "{x}");
+        assert!(
+            x.contains("font-weight: 600\"><span id=\"pdf-p0\"></span>1. Reliable"),
+            "the chapter stands out: {x}"
+        );
+        assert!(
+            x.contains("em; text-indent: 0\">Reliability"),
+            "sections are indented: {x}"
+        );
+        assert_eq!(x.matches("<p ").count(), 5, "one line each: {x}");
+    }
+
+    #[test]
+    fn wrapped_list_items_and_split_words_rejoin() {
+        let mut glyphs = Vec::new();
+        run(
+            &mut glyphs,
+            "Many applications need to do several things today, as follows:",
+            72.0,
+            100.0,
+        );
+        run(
+            &mut glyphs,
+            "• Allow users to search data by keyword or filter it in various (search",
+            86.0,
+            114.0,
+        );
+        run(&mut glyphs, "indexes), and more.", 96.0, 128.0);
+        run(
+            &mut glyphs,
+            "• Send a message to another process, to be handled asynchronously by",
+            86.0,
+            142.0,
+        );
+        run(&mut glyphs, "a stream pro\u{2010}", 96.0, 156.0);
+        run(&mut glyphs, "cessing system.", 96.0, 170.0);
+        let x = one_page(glyphs);
+        assert!(x.contains("(search indexes), and more.</p>"), "{x}");
+        assert!(x.contains("stream processing system.</p>"), "{x}");
+        assert_eq!(x.matches("<p>").count(), 3, "{x}");
+    }
+
+    #[test]
+    fn code_keeps_its_lines_and_indents() {
+        let mut glyphs = Vec::new();
+        run(
+            &mut glyphs,
+            "Here is some code, written out in full for the reader:",
+            72.0,
+            100.0,
+        );
+        mono_run(&mut glyphs, "fn main() {", 72.0, 114.0);
+        mono_run(&mut glyphs, "let x = 1;", 92.0, 128.0);
+        mono_run(&mut glyphs, "}", 72.0, 142.0);
+        let x = one_page(glyphs);
+        assert!(x.contains("<pre"), "{x}");
+        assert!(x.contains("fn main() {\n    let x = 1;\n}</pre>"), "{x}");
+    }
+
+    #[test]
+    fn numbered_running_heads_go() {
+        let mut pages = Vec::new();
+        for i in 0..4 {
+            let mut glyphs = Vec::new();
+            run(
+                &mut glyphs,
+                &format!("{} | Chapter 1: Reliable Applications", i + 2),
+                72.0,
+                30.0,
+            );
+            run(
+                &mut glyphs,
+                "Body text that carries on across the page and keeps going on.",
+                72.0,
+                100.0,
+            );
+            pages.push(PageText {
+                width: 612.0,
+                height: 792.0,
+                glyphs,
+                figures: Vec::new(),
+            });
+        }
+        let out = reflow(&pages, &[], "Book");
+        assert!(
+            !out.chapters[0].xhtml.contains("Chapter 1:"),
+            "{}",
+            out.chapters[0].xhtml
+        );
     }
 
     #[test]

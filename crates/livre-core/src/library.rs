@@ -139,7 +139,7 @@ fn book_from_row(r: &Row<'_>) -> rusqlite::Result<Book> {
     })
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -147,7 +147,7 @@ fn now() -> i64 {
 }
 
 pub struct Library {
-    conn: Connection,
+    pub(crate) conn: Connection,
     paths: AppPaths,
 }
 
@@ -190,15 +190,28 @@ impl Library {
         }
 
         let hash = hash_file(src)?;
-        let existing: Option<(i64, String, String)> = self
+        let existing: Option<(i64, String, String, String, String)> = self
             .conn
             .query_row(
-                "SELECT id, source, file_path FROM books WHERE hash = ?1",
+                "SELECT id, source, file_path, title, author FROM books WHERE hash = ?1",
                 [&hash],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?;
-        if let Some((id, existing_source, existing_path)) = existing {
+        if let Some((id, existing_source, existing_path, title, author)) = existing {
+            // Its file went missing and it's being added again: take this
+            // copy, keeping the book's place, notes and progress.
+            if source == Source::Import && !Path::new(&existing_path).exists() {
+                let file_path = self.copy_into_library(src, &title, &author, format)?;
+                let (size, mtime) = file_stamp(&file_path)?;
+                self.conn.execute(
+                    "UPDATE books SET file_path = ?2, file_size = ?3, file_mtime = ?4, \
+                     source = 'import' WHERE id = ?1",
+                    params![id, file_path.to_string_lossy(), size, mtime],
+                )?;
+                tracing::info!(id, %title, "missing book file restored");
+                return Ok(ImportOutcome::Duplicate(id));
+            }
             // A watched file that moved or was touched: follow it.
             if source == Source::Watch
                 && existing_source == "watch"
@@ -760,6 +773,32 @@ mod tests {
         lib.save_position(book.id, &loc, 0.4).unwrap();
         assert_eq!(lib.position(book.id).unwrap(), Some(loc));
         assert!((lib.get(book.id).unwrap().unwrap().progress - 0.4).abs() < 1e-9);
+    }
+
+    #[test]
+    fn adding_a_book_again_restores_its_missing_file() {
+        let (dir, lib) = library();
+        let src = dir.path().join("m.epub");
+        write_epub(&src, "Mansfield Park", "Jane Austen", false);
+        let ImportOutcome::Added(book) = lib.import(&src).unwrap() else {
+            panic!("expected Added")
+        };
+        let loc = Locator::Epub {
+            spine: 3,
+            offset: 40,
+        };
+        lib.save_position(book.id, &loc, 0.3).unwrap();
+        fs::remove_file(&book.file_path).unwrap();
+
+        assert_eq!(lib.import(&src).unwrap(), ImportOutcome::Duplicate(book.id));
+        let again = lib.get(book.id).unwrap().unwrap();
+        assert!(again.file_path.exists(), "the copy is back");
+        assert_eq!(
+            lib.position(book.id).unwrap(),
+            Some(loc),
+            "the place is kept"
+        );
+        assert_eq!(lib.count().unwrap(), 1);
     }
 
     #[test]

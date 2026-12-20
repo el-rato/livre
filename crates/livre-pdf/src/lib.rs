@@ -79,6 +79,8 @@ pub struct Glyph {
     pub size: f32,
     pub bold: bool,
     pub italic: bool,
+    /// From a monospaced font (code, usually).
+    pub mono: bool,
     /// Made up by the engine (a space or line break it inferred).
     pub generated: bool,
 }

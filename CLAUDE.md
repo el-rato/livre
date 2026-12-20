@@ -112,16 +112,47 @@
     whole), reader margins, two-page spreads with spine shade on wide windows (cover alone), zoom (Ctrl+wheel,
     Ctrl +/−/0; past fit a page splits into overlapping screens; capped at fit width), ink gamma 0.8.
     In text views Ctrl+wheel/± change the type size.
-  - Reflow extras (`livre_pdf::figures`, REFLOW_VERSION 4): figures = ink bands left after blanking glyphs, cropped
+  - Reflow extras (`livre_pdf::figures`, REFLOW_VERSION 9): figures = ink bands left after blanking glyphs, cropped
     at 3× as PNGs into the EPUB (`NewBook.resources`), placed before the first line below them; tables (≥2 rows of
     ≥3 cells) are cut out as images; two-column pages (≥4 two-cell rows, ≥30%) read left column then right.
   - Page view: dark themes spare photos (figures with ≥30% mid-tone/colour pixels, inset 3.5 pt); Pages panel
     (panel 3, PDFs only) = thumbnail grid rendered on a "thumbs" thread nearest-first; continuous scroll
     (`pdf_scroll`, Aa "Turn pages | Scroll"): Flickable of page placeholders, pages drawn within ±½ screen,
     dropped beyond ±4; position = page under 30% of the window, saved exactly (`scroll_spot`, not spread-snapped).
+  - Reflow rules (from DDIA, an O'Reilly PDF): lines sorted top→bottom by row; "N | Title" heads dropped
+    (repeat threshold clamped 3–6); U+2010 hyphens rejoin; text inside figures dropped (boxes of long lines
+    stay text); bullets/captions ("Figure 2-1.") start blocks; an indented line continues an indented block if
+    the last line ran to its edge; monospace runs (`Glyph.mono`) → `<pre>` with indents (never justified);
+    contents rows ("Title . . . 12") are `entry` lines: one each, leaders stripped. Fully blank chapters fold
+    into the next; full-page pictures on text-less pages (covers) are kept. Re-importing a book whose library
+    copy vanished restores it (position kept); a missing file says so instead of "os error 2".
   - Not verified on screen (Slint ignores background input): Pages panel, scrolling itself, zoom in scroll mode.
   - Left for later: search inside the page view, OCR for scans.
 - Test PDF: `python tools/make_pdf.py <out.pdf>` (9 pages, outline, figures; stdlib only).
+- M4 (in progress, uncommitted on `m3/pdf-reader`):
+  - `livre-layout::select`: `Chapter::offset_at` (point → text offset), `range_rects` (full lines reach the last
+    glyph: parley's box ignores justification), `word_at`, `sentence_at`, `page_range`, `slice`.
+  - `livre-render`: `render_marked` with `Mark{rects,color,style: Fill|Underline|Dot}`.
+  - Core: migration v4 `annotations` (kind highlight|bookmark, locator_start/end, color, text_snapshot, note,
+    chapter); `Library::add_annotation/annotations/set_annotation_*/delete_annotation/export_markdown`.
+  - App `reader/annotate.rs`: highlights are found again by their text near the stored locator (`find_text`,
+    ±6000 bytes), so reflowed-PDF locators (coarse) and re-built books still work. Selection = Slint overlay
+    rects; highlights/notes (margin dot) rendered into the page. Drag in the middle 72% selects (I-beam),
+    double-click selects a word, middle click toggles controls after 260 ms (double-click wait). Popover:
+    6 colours (last = underline) · Note · Copy (arboard) · Delete. Note editor card. Bookmarks: ribbon,
+    top-bar button, Ctrl+D. Contents panel tabs: Contents | Highlights (colour filter, Copy all, Export… .md)
+    | Bookmarks. Highlights only in text views (not the PDF page view).
+  - Worker keeps the exact locator asked for (`exact`) across relayouts: books no longer reopen a page early.
+  - Verified on screen: highlight colours, underline, note dot, ribbon. Not yet: drag-select, popover, note
+    editor, panels (need full-screen input). Left: global Highlights view in the library.
+- M5 (in v0.1.0): `livre-dict` = Open English WordNet 2026 (WNDB zip downloaded on first Define to `<data>/dict/`,
+  indexed to SQLite, morphy + exceptions); in-book search (Ctrl+F, F3, panel 4, matches tinted); read aloud
+  (`livre-tts`: WinRT SpeechSynthesizer + MediaPlayer, word cues; `reader/speech.rs`: sentence tint + word underline,
+  auto page turns, mini player: ±sentence, speed, sleep timer; Ctrl+Shift+U, Space pauses). Verified on screen:
+  drag-select, popover, Define card, search jump (F3), read aloud + pause. Mouse clicks via screen control stopped
+  arriving mid-test (keys still worked): result-row click and player buttons not click-verified.
+  Left: library FTS5 search, global Highlights view, highlights in PDF page view.
+- v0.1.0 released from `m3/pdf-reader` (2026-12-20) via `release.yml` tag build.
 - [ ] M2 EPUB reader (pushed, not merged) · M3 PDF ← **now** · M4 Annotations · M5 Dict/Search/TTS · M6 Curl · M7 AI · M8 Stats · M9 Ship
 
 _Update the Status list and add new locked decisions here as work progresses. Keep this file short._

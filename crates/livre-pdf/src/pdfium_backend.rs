@@ -220,10 +220,27 @@ fn glyphs(doc: &PdfDocument, index: usize) -> Result<Vec<Glyph>> {
             size: c.scaled_font_size().value,
             bold,
             italic: c.font_is_italic(),
+            mono: c.font_is_fixed_pitch() || is_mono_name(&c.font_name()),
             generated: c.is_generated().unwrap_or(false),
         });
     }
     Ok(out)
+}
+
+/// Subset fonts often drop the fixed-pitch flag; their names keep it.
+fn is_mono_name(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    [
+        "mono",
+        "courier",
+        "consol",
+        "code",
+        "menlo",
+        "typewriter",
+        "fixed",
+    ]
+    .iter()
+    .any(|k| n.contains(k))
 }
 
 pub struct PdfiumBackend {

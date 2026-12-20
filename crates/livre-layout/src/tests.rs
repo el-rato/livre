@@ -172,3 +172,34 @@ fn hyphenation_keeps_locations_in_plain_text() {
         assert!(line_start, "page starts mid-token at {at}");
     }
 }
+
+#[test]
+fn points_and_ranges_round_trip() {
+    let chapter = layout(8, &ReadingStyle::default());
+    let range = chapter.page_range(0);
+    // A word in the second paragraph.
+    let at = chapter.text.find("Paragraph 1.").unwrap() + "Paragraph 1. The ".len();
+    let word = chapter.word_at(at + 2);
+    assert_eq!(chapter.slice(word.clone()), "keeper");
+    assert!(range.contains(&word.start));
+
+    let rects = chapter.range_rects(0, word.clone());
+    assert_eq!(rects.len(), 1, "one word, one rectangle");
+    let r = rects[0];
+    assert!(r.w > 10.0 && r.h > 8.0, "{r:?}");
+    // The middle of its rectangle hits the word again.
+    let hit = chapter
+        .offset_at(0, r.x + r.w / 2.0, r.y + r.h / 2.0)
+        .unwrap();
+    assert!(word.contains(&hit), "{hit} not in {word:?}");
+
+    // A range over a line break gives a rectangle per line.
+    let para = chapter.text.find("Paragraph 2.").unwrap();
+    let long = para..para + 150;
+    assert!(chapter.range_rects(0, long).len() >= 2);
+    // Off the text, the nearest line still answers.
+    assert!(chapter.offset_at(0, 5.0, 5.0).is_some());
+    let sentence = chapter.slice(chapter.sentence_at(at));
+    assert!(sentence.starts_with("The keeper climbed"), "{sentence}");
+    assert!(sentence.ends_with("every turn."), "{sentence}");
+}

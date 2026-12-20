@@ -8,12 +8,14 @@ pub mod css;
 pub mod dom;
 pub mod engine;
 pub mod hyphenate;
+pub mod select;
 pub mod style;
 
 pub use engine::{
     BRUSH_LINK, BRUSH_TEXT, Block, BlockKind, Brush, Chapter, LayoutEngine, Page, PageItem,
     ReadingStyle, Resources, Viewport,
 };
+pub use select::Rect;
 
 #[cfg(test)]
 mod tests;

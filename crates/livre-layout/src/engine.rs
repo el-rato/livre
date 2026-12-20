@@ -751,7 +751,12 @@ impl<'a> Builder<'a> {
         let align = match (base.text_align, reading.justify) {
             (TextAlign::Center, _) => Alignment::Center,
             (TextAlign::End, _) => Alignment::End,
-            (TextAlign::Start | TextAlign::Justify, true) if !para.heading => Alignment::Justify,
+            // Never headings, and never code: its spaces mean something.
+            (TextAlign::Start | TextAlign::Justify, true)
+                if !para.heading && !para.style.preserve_whitespace =>
+            {
+                Alignment::Justify
+            }
             _ => Alignment::Start,
         };
         let mut x = para.x;

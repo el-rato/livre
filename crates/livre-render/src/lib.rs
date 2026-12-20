@@ -28,6 +28,27 @@ pub struct Theme {
     pub rule: [u8; 4],
 }
 
+/// How a [`Mark`] is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkStyle {
+    /// A tint behind the text (highlights, the selection, search matches).
+    Fill,
+    /// A line under the text.
+    Underline,
+    /// A filled circle inside the rectangle (note markers in the margin).
+    Dot,
+}
+
+/// Something drawn on the text: rectangles in logical px from the page's
+/// corner (as [`livre_layout::Chapter::range_rects`] gives them).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mark {
+    pub rects: Vec<livre_layout::Rect>,
+    /// Straight RGBA; alpha is how strong the tint is.
+    pub color: [u8; 4],
+    pub style: MarkStyle,
+}
+
 /// A rendered page: `width × height` pixels, RGBA8 rows top to bottom.
 #[derive(Debug, Clone)]
 pub struct RenderedPage {
@@ -88,6 +109,20 @@ impl PageRenderer {
         theme: &Theme,
         load: &dyn Fn(&str) -> Option<Vec<u8>>,
     ) -> RenderedPage {
+        self.render_marked(chapter, page, scale, theme, load, &[])
+    }
+
+    /// [`render`](Self::render), with `marks` drawn: fills behind the text,
+    /// underlines under it.
+    pub fn render_marked(
+        &mut self,
+        chapter: &Chapter,
+        page: usize,
+        scale: f32,
+        theme: &Theme,
+        load: &dyn Fn(&str) -> Option<Vec<u8>>,
+        marks: &[Mark],
+    ) -> RenderedPage {
         // The app sizes viewports from whole device pixels, so rounding gets
         // them back exactly; the image must map 1:1 onto the screen.
         let width = (chapter.viewport.width * scale).round().max(1.0) as u32;
@@ -96,6 +131,17 @@ impl PageRenderer {
         let Some(page) = chapter.pages.get(page) else {
             return canvas.finish();
         };
+        for mark in marks.iter().filter(|m| m.style == MarkStyle::Fill) {
+            for r in &mark.rects {
+                canvas.fill_rect(
+                    r.x * scale,
+                    r.y * scale,
+                    r.w * scale,
+                    r.h * scale,
+                    mark.color,
+                );
+            }
+        }
         let (ox, oy) = chapter.origin;
 
         for item in &page.items {
@@ -173,6 +219,24 @@ impl PageRenderer {
                         theme.rule,
                     );
                 }
+            }
+        }
+        for mark in marks.iter().filter(|m| m.style == MarkStyle::Underline) {
+            let thickness = (1.6 * scale).round().max(1.0);
+            for r in &mark.rects {
+                // Just under the baseline: most of the box is above it.
+                let y = (r.y + r.h * 0.86) * scale;
+                canvas.fill_rect(r.x * scale, y, r.w * scale, thickness, mark.color);
+            }
+        }
+        for mark in marks.iter().filter(|m| m.style == MarkStyle::Dot) {
+            for r in &mark.rects {
+                canvas.fill_circle(
+                    (r.x + r.w / 2.0) * scale,
+                    (r.y + r.h / 2.0) * scale,
+                    r.w.min(r.h) / 2.0 * scale,
+                    mark.color,
+                );
             }
         }
         canvas.finish()
@@ -371,6 +435,20 @@ impl Canvas {
                 [px[0], px[1], px[2]],
                 px[3] as u32,
             );
+        }
+    }
+
+    /// An anti-aliased disc.
+    fn fill_circle(&mut self, cx: f32, cy: f32, radius: f32, color: [u8; 4]) {
+        let (x0, x1) = ((cx - radius).floor() as i32, (cx + radius).ceil() as i32);
+        let (y0, y1) = ((cy - radius).floor() as i32, (cy + radius).ceil() as i32);
+        for py in y0..=y1 {
+            for px in x0..=x1 {
+                let d = ((px as f32 + 0.5 - cx).powi(2) + (py as f32 + 0.5 - cy).powi(2)).sqrt();
+                let cover = (radius + 0.5 - d).clamp(0.0, 1.0);
+                let alpha = (cover * color[3] as f32).round() as u32;
+                self.blend(px, py, [color[0], color[1], color[2]], alpha);
+            }
         }
     }
 

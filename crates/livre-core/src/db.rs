@@ -43,6 +43,25 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE books ADD COLUMN meta_version INTEGER NOT NULL DEFAULT 0;
     "#,
+    // v4: highlights, notes and bookmarks, anchored by locators. The text and
+    // chapter title are kept too: for panels and export, and to find a
+    // highlight again if the book's text shifts.
+    r#"
+    CREATE TABLE annotations (
+        id            INTEGER PRIMARY KEY,
+        book_id       INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+        kind          TEXT    NOT NULL,
+        locator_start TEXT    NOT NULL,
+        locator_end   TEXT    NOT NULL,
+        color         TEXT,
+        text_snapshot TEXT    NOT NULL DEFAULT '',
+        note          TEXT    NOT NULL DEFAULT '',
+        chapter       TEXT    NOT NULL DEFAULT '',
+        created_at    INTEGER NOT NULL,
+        updated_at    INTEGER NOT NULL
+    );
+    CREATE INDEX annotations_book ON annotations(book_id);
+    "#,
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {

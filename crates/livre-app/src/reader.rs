@@ -17,9 +17,9 @@ use livre_core::{
     AppPaths, Book, Format, Library, Locator, PageTurn, ReaderPrefs, ReaderTheme, Settings,
 };
 use livre_epub::EpubBook;
-use livre_layout::{ReadingStyle, Viewport};
+use livre_layout::{Chapter, ReadingStyle, Viewport};
 use livre_pdf::PdfDocument;
-use livre_render::{Curl, CurlStyle, Theme, render_curl};
+use livre_render::{Curl, CurlStyle, Mark, Theme, render_curl};
 use slint::{
     Color, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString,
     Timer, TimerMode, VecModel, Weak,
@@ -27,9 +27,18 @@ use slint::{
 
 use crate::{AppWindow, ReaderColors, ReaderState, ReaderSwatch, ScrollPage, ThumbItem, TocItem};
 
+mod annotate;
+mod define;
 mod epub;
 mod pdf;
 mod reflow;
+mod search;
+mod speech;
+
+use search::{Found, Search, SearchCmd};
+use speech::{Speech, SpeechCmd};
+
+use annotate::{NoteCmd, NoteHit, Notes, NotesUi, SelectPhase, SelectionInfo};
 
 use epub::EpubSource;
 use pdf::PdfSource;
@@ -226,6 +235,27 @@ enum Cmd {
         touch: (f32, f32),
         token: u64,
     },
+    /// Selection, highlights, notes, bookmarks.
+    Note(NoteCmd),
+    Search(SearchCmd),
+    Speech(SpeechCmd),
+}
+
+impl Cmd {
+    /// Commands where only the newest one queued matters.
+    fn supersedes(&self, older: &Cmd) -> bool {
+        let moving = |c: &Cmd| {
+            matches!(
+                c,
+                Cmd::Note(NoteCmd::Select {
+                    phase: SelectPhase::Move,
+                    ..
+                })
+            )
+        };
+        (matches!(self, Cmd::Curl { .. }) && matches!(older, Cmd::Curl { .. }))
+            || (moving(self) && moving(older))
+    }
 }
 
 /// A page image, ready to become a `slint::Image` on the UI thread.
@@ -246,6 +276,9 @@ struct Frame {
     zoom: f32,
     /// The PDF page being read, if this is a PDF.
     pdf_page: Option<usize>,
+    /// Highlights on the current page, for clicks.
+    hits: Vec<NoteHit>,
+    bookmarked: bool,
 }
 
 enum Msg {
@@ -271,6 +304,26 @@ enum Msg {
         token: u64,
         page: usize,
         image: PageBuf,
+    },
+    Selection(Option<SelectionInfo>),
+    /// The book's annotations, in reading order.
+    Annotations(Vec<livre_core::Annotation>),
+    /// Open the note editor on a highlight.
+    EditNote {
+        id: i64,
+        note: String,
+        quote: String,
+    },
+    SearchResults {
+        token: u64,
+        found: Vec<Found>,
+        total: usize,
+    },
+    /// Read-aloud state.
+    Speech {
+        on: bool,
+        paused: bool,
+        error: Option<String>,
     },
 }
 
@@ -322,6 +375,31 @@ trait PageSource {
     fn has_background_work(&self) -> bool {
         false
     }
+    /// Text views: chapter `section`, laid out now if it wasn't.
+    fn text_chapter(&mut self, _section: usize) -> Option<&Chapter> {
+        None
+    }
+    /// Chapter `section` if it's laid out already.
+    fn chapter_ready(&self, _section: usize) -> Option<&Chapter> {
+        None
+    }
+    /// A text position as a locator that outlives this view (approximate
+    /// for reflowed PDFs: the marked text pins it down again).
+    fn text_locator(&self, _section: usize, _offset: usize) -> Option<Locator> {
+        None
+    }
+    /// A locator as a text position (section, offset).
+    fn text_point(&mut self, _loc: Locator) -> Option<(usize, usize)> {
+        None
+    }
+    /// The section a locator falls in, without laying anything out.
+    fn section_of(&self, _loc: &Locator) -> Option<usize> {
+        None
+    }
+    /// The page with highlights and other marks drawn on it.
+    fn render_marked(&mut self, pos: Pos, _marks: &[Mark]) -> PageBuf {
+        self.render(pos)
+    }
     /// One piece of background work near `here`; true when the labels
     /// should be refreshed.
     fn background_step(&mut self, _here: Pos) -> bool {
@@ -336,6 +414,10 @@ struct Worker {
     theme: Theme,
     /// Where to land once the first layout arrives.
     pending_locator: Option<Locator>,
+    /// The exact spot asked for (the saved position, a highlight jumped
+    /// to) and the page it fell on: a relayout keeps to it, not to that
+    /// page's first word, until the page changes.
+    exact: Option<(Pos, Locator)>,
     /// Continuous scroll: the exact spot being read (the page view itself
     /// only knows pages, or spreads).
     scroll_spot: Option<Locator>,
@@ -345,6 +427,9 @@ struct Worker {
     send: Box<dyn Fn(Msg) + Send>,
     /// Background layout waits until the reader stops turning pages.
     quiet_until: Instant,
+    notes: Notes,
+    search: Search,
+    speech: Speech,
 }
 
 impl Worker {
@@ -365,11 +450,15 @@ impl Worker {
             theme,
             scroll_spot: pending_locator,
             pending_locator,
+            exact: None,
             pos: None,
             seq: 0,
             cache: Vec::new(),
             send,
             quiet_until: Instant::now(),
+            notes: Notes::default(),
+            search: Search::default(),
+            speech: Speech::default(),
         }
     }
 
@@ -385,6 +474,7 @@ impl Worker {
     }
 
     fn run(mut self, rx: Receiver<Cmd>) {
+        self.reload_notes();
         let mut held: Option<Cmd> = None;
         loop {
             let busy = self.pos.is_some() && self.source.has_background_work();
@@ -410,11 +500,12 @@ impl Worker {
                     Err(_) => return,
                 }
             };
-            // Curl frames go stale fast: only draw the newest one queued.
+            // Curl frames and selection drags go stale fast: only the newest
+            // one queued counts.
             let cmd = match cmd {
-                Some(mut cmd @ Cmd::Curl { .. }) => {
+                Some(mut cmd) if cmd.supersedes(&cmd) => {
                     while let Ok(next) = rx.try_recv() {
-                        if matches!(next, Cmd::Curl { .. }) {
+                        if next.supersedes(&cmd) {
                             cmd = next;
                         } else {
                             held = Some(next);
@@ -449,19 +540,20 @@ impl Worker {
                 style,
             } => {
                 // Where we are, in terms that survive the new layout.
-                let anchor = self
-                    .pos
-                    .and_then(|p| self.source.locator(p))
-                    .or(self.pending_locator);
+                let anchor = self.anchor();
                 let changed = self.source.configure(viewport, scale, &style);
                 if !changed && self.pos.is_some() {
                     return;
                 }
                 self.pending_locator = None;
                 self.cache.clear();
-                self.pos = Some(self.source.locate(anchor.unwrap_or(Locator::START)));
+                self.drop_selection();
+                self.locate_exact(anchor.unwrap_or(Locator::START));
                 self.send_frame();
             }
+            Cmd::Note(cmd) => self.handle_note(cmd),
+            Cmd::Search(cmd) => self.handle_search(cmd),
+            Cmd::Speech(cmd) => self.handle_speech(cmd),
             Cmd::Curl {
                 forward,
                 corner,
@@ -536,8 +628,10 @@ impl Worker {
                 self.go(pos);
             }
             Cmd::GoTo(loc) => {
-                let pos = self.source.locate(loc);
-                self.go(pos);
+                self.drop_selection();
+                self.locate_exact(loc);
+                self.save_position();
+                self.send_frame();
             }
             Cmd::SetPos(loc) => {
                 // Saved as is: the page view would snap it to a spread.
@@ -579,10 +673,7 @@ impl Worker {
                 }
             }
             Cmd::Zoom { zoom, spread } => {
-                let anchor = self
-                    .pos
-                    .and_then(|p| self.source.locator(p))
-                    .or(self.pending_locator);
+                let anchor = self.anchor();
                 if !self.source.set_zoom(zoom, spread) {
                     return;
                 }
@@ -590,13 +681,42 @@ impl Worker {
                     return; // the first layout will place us
                 }
                 self.cache.clear();
-                self.pos = Some(self.source.locate(anchor.unwrap_or(Locator::START)));
+                self.locate_exact(anchor.unwrap_or(Locator::START));
                 self.send_frame();
             }
         }
     }
 
+    /// Where we are, in terms that survive a new layout.
+    fn anchor(&self) -> Option<Locator> {
+        if let Some((pos, loc)) = self.exact
+            && Some(pos) == self.pos
+        {
+            return Some(loc);
+        }
+        self.pos
+            .and_then(|p| self.source.locator(p))
+            .or(self.pending_locator)
+    }
+
+    /// Go to `loc`, remembering it exactly.
+    fn locate_exact(&mut self, loc: Locator) {
+        let pos = self.source.locate(loc);
+        self.pos = Some(pos);
+        self.exact = Some((pos, loc));
+    }
+
+    /// The pages moved under the selection: it goes.
+    fn drop_selection(&mut self) {
+        if self.notes.selection.take().is_some() {
+            (self.send)(Msg::Selection(None));
+        }
+    }
+
     fn go(&mut self, pos: Pos) {
+        if self.pos != Some(pos) {
+            self.drop_selection();
+        }
         self.pos = Some(pos);
         self.save_position();
         self.send_frame();
@@ -604,7 +724,7 @@ impl Worker {
 
     fn save_position(&mut self) {
         let Some(pos) = self.pos else { return };
-        let Some(loc) = self.source.locator(pos) else {
+        let Some(loc) = self.anchor() else {
             return;
         };
         let progress = self.source.progress(pos) as f64;
@@ -619,7 +739,10 @@ impl Worker {
         if let Some((_, buf)) = self.cache.iter().find(|(p, _)| *p == pos) {
             return buf.clone();
         }
-        let buf = self.source.render(pos);
+        let (mut marks, _) = self.marks(pos);
+        marks.extend(self.search_marks(pos));
+        marks.extend(self.speech_marks(pos));
+        let buf = self.source.render_marked(pos, &marks);
         self.cache.push((pos, buf.clone()));
         if self.cache.len() > 8 {
             self.cache.remove(0);
@@ -635,7 +758,10 @@ impl Worker {
             Some(Locator::Pdf { page, .. }) => Some(page),
             _ => None,
         };
+        let bookmarked = self.bookmarked(pos);
         let frame = Frame {
+            hits: Vec::new(),
+            bookmarked,
             seq: self.seq,
             pages: [None, None, None],
             page_size: self.source.page_size(),
@@ -667,7 +793,11 @@ impl Worker {
             Some(Locator::Pdf { page, .. }) => Some(page),
             _ => None,
         };
+        let (_, hits) = self.marks(pos);
+        let bookmarked = self.bookmarked(pos);
         let frame = Frame {
+            hits,
+            bookmarked,
             zoom,
             pdf_page,
             seq: self.seq,
@@ -775,6 +905,15 @@ pub struct Reader {
     curl_timer: Timer,
     /// Curl frames requested and not yet received.
     curl_in_flight: u32,
+    notes: NotesUi,
+    /// The latest Define request (older answers are dropped).
+    define_token: u64,
+    search_token: u64,
+    /// Matches listed, and the one shown (-1: none yet).
+    search_count: usize,
+    search_current: i32,
+    sleep_timer: Timer,
+    sleep_index: usize,
 }
 
 pub type Shared = Rc<RefCell<Reader>>;
@@ -811,6 +950,13 @@ pub fn install(ui: &AppWindow, paths: &AppPaths) -> Shared {
         curl_token: 0,
         curl_timer: Timer::default(),
         curl_in_flight: 0,
+        notes: NotesUi::default(),
+        define_token: 0,
+        search_token: 0,
+        search_count: 0,
+        search_current: -1,
+        sleep_timer: Timer::default(),
+        sleep_index: 0,
     }));
     READER.with(|r| *r.borrow_mut() = Some(reader.clone()));
 
@@ -913,6 +1059,11 @@ pub fn install(ui: &AppWindow, paths: &AppPaths) -> Shared {
     state.on_set_pdf_view(move |i| Reader::set_pdf_view(&r, i == 1));
     let r = reader.clone();
     state.on_set_spread(move |on| r.borrow_mut().update_prefs(|p| p.pdf_spread = on));
+
+    annotate::install(ui, &reader);
+    define::install(ui, &reader);
+    search::install(ui, &reader);
+    speech::install(ui, &reader);
 
     let r = reader.clone();
     ui.on_window_resized(move || r.borrow().schedule_relayout());
@@ -1086,6 +1237,7 @@ impl Reader {
         me.animating = false;
         me.images = Default::default();
         me.toc.set_vec(Vec::new());
+        me.reset_notes();
 
         let state = ui.global::<ReaderState>();
         state.set_book_title(book.title.clone().into());
@@ -1120,9 +1272,17 @@ impl Reader {
         let spawned = std::thread::Builder::new()
             .name("reader".into())
             .spawn(move || {
-                let opened = match format {
-                    Format::Epub => open_epub(&file, theme),
-                    Format::Pdf => open_pdf(&file, &fallback_title, theme, original, &cache_dir),
+                let opened = if !file.exists() {
+                    Err("This book's file is missing: it was moved or deleted. \
+                         Add the book again to restore it (your place is kept)."
+                        .to_string())
+                } else {
+                    match format {
+                        Format::Epub => open_epub(&file, theme),
+                        Format::Pdf => {
+                            open_pdf(&file, &fallback_title, theme, original, &cache_dir)
+                        }
+                    }
                 };
                 let (source, title, toc, fixed) = match opened {
                     Ok(opened) => opened,
@@ -1269,6 +1429,15 @@ impl Reader {
                     me.scroll_pages.set_row_data(page, row);
                 }
             }
+            Msg::SearchResults {
+                token,
+                found,
+                total,
+            } => me.receive_search(token, found, total),
+            Msg::Speech { on, paused, error } => me.receive_speech(on, paused, error),
+            msg @ (Msg::Selection(_) | Msg::Annotations(_) | Msg::EditNote { .. }) => {
+                me.receive_note_msg(&state, msg);
+            }
             Msg::Frame(frame) => {
                 if frame.seq < me.seq_sent {
                     return; // a newer turn is on its way
@@ -1312,6 +1481,8 @@ impl Reader {
             format!("{}%", (frame.zoom * 100.0).round()).into()
         });
         state.set_loading(false);
+        self.notes.hits = frame.hits;
+        state.set_bookmarked(frame.bookmarked);
         for i in 0..self.toc.row_count() {
             if let Some(mut item) = self.toc.row_data(i) {
                 let current = frame.toc_current == Some(i);
@@ -1331,6 +1502,7 @@ impl Reader {
 
     fn turn(this: &Shared, delta: i32) {
         tracing::debug!(delta, "turn requested");
+        this.borrow_mut().close_popover();
         if this.borrow().prefs.page_turn == PageTurn::Curl {
             Reader::curl_turn(this, delta);
             return;
@@ -1645,6 +1817,7 @@ impl Reader {
 
     fn close(&mut self) {
         self.session = None;
+        self.reset_notes();
         self.stop_thumbs();
         self.end_scroll();
         self.reset_curl();
