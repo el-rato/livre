@@ -76,6 +76,19 @@ pub(crate) fn register(fcx: &mut FontContext) {
 mod tests {
     use super::*;
 
+    /// System fonts are still found ("Original" relies on them): on Linux this
+    /// means fontconfig was loaded at runtime (`fontconfig-dlopen`).
+    #[test]
+    fn system_fonts_are_found() {
+        let mut fcx = FontContext::new();
+        let system = fcx
+            .collection
+            .family_names()
+            .filter(|name| !FAMILIES.contains(name))
+            .count();
+        assert!(system > 0, "no system font families found");
+    }
+
     #[test]
     fn every_listed_family_is_bundled() {
         let mut fcx = FontContext::new();

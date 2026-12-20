@@ -28,6 +28,9 @@ notify-debouncer-mini = "0.6"
 rfd = "0.15"
 ureq = "2"
 parley = "0.14"
+# parley's font discovery. On Linux it loads fontconfig at runtime (dlopen) instead of
+# linking it, so the release binary links only glibc (spec §3.4).
+fontique = { version = "0.14", default-features = false, features = ["fontconfig-dlopen"] }
 html5ever = "0.40"
 markup5ever_rcdom = "0.40"
 swash = "0.2"

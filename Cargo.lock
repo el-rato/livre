@@ -3218,6 +3218,7 @@ dependencies = [
 name = "livre-layout"
 version = "0.2.0"
 dependencies = [
+ "fontique",
  "html5ever",
  "hyphenation",
  "markup5ever_rcdom",
