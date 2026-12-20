@@ -2,7 +2,14 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 fn main() {
-    slint_build::compile("../../ui/app.slint").expect("failed to compile Slint UI");
+    // The Slint compiler recurses deeply on the reader UI: the default 1 MB
+    // main-thread stack on Windows overflows in release builds.
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| slint_build::compile("../../ui/app.slint").expect("failed to compile Slint UI"))
+        .expect("spawn Slint compiler thread")
+        .join()
+        .expect("Slint compiler thread panicked");
     embed_pdfium();
 
     // Embed the app icon and version info into livre.exe (shown in Explorer,
