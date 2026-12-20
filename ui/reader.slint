@@ -1,6 +1,13 @@
 // The immersive EPUB reader: pages slide sideways; controls fade in on mouse
 // movement and fade out after a moment of stillness.
 import { Theme, Icons } from "theme.slint";
+import { Icon } from "components.slint";
+
+// The Aa panel shows each reading font in itself. Literata and Inter come in
+// through theme.slint; the layout engine embeds its own copies (livre_layout::fonts).
+import "../assets/fonts/SourceSerif4-VF.ttf";
+import "../assets/fonts/EBGaramond-VF.ttf";
+import "../assets/fonts/AtkinsonHyperlegible-Regular.ttf";
 
 export struct TocItem {
     title: string,
@@ -72,7 +79,7 @@ export struct ReaderColors {
 }
 
 component IconButton inherits Rectangle {
-    in property <string> icon;
+    in property <image> icon;
     in property <string> label;
     in property <ReaderColors> colors;
     in property <bool> active;
@@ -85,12 +92,10 @@ component IconButton inherits Rectangle {
     row := HorizontalLayout {
         alignment: center;
         spacing: 6px;
-        if root.icon != "": Text {
-            text: root.icon;
-            font-family: Theme.icon-font;
-            font-size: 15px;
-            color: root.active ? colors.accent : colors.ink;
-            vertical-alignment: center;
+        if root.icon.width > 0: Icon {
+            source: root.icon;
+            size: 17px;
+            tint: root.active ? colors.accent : colors.ink;
         }
         if root.label != "": Text {
             text: root.label;
@@ -492,11 +497,12 @@ component BookmarkList inherits VerticalLayout {
                     border-radius: 6px;
                     background: del-touch.has-hover ? ReaderState.colors.ink.with-alpha(0.10) : transparent;
                     opacity: b-touch.has-hover || del-touch.has-hover ? 1 : 0;
-                    Text {
-                        text: "\u{E711}";
-                        font-family: Theme.icon-font;
-                        font-size: 10px;
-                        color: ReaderState.colors.muted;
+                    Icon {
+                        width: 12px;
+                        height: 12px;
+                        source: Icons.clear;
+                        size: 12px;
+                        tint: ReaderState.colors.muted;
                     }
                     del-touch := TouchArea {
                         clicked => { ReaderState.delete-bookmark(i); }
@@ -796,8 +802,10 @@ export component ReaderView inherits Rectangle {
     keys := FocusScope {
         width: 0px;
         height: 0px;
+        // Keys never reveal the top bar and scrubber: turning pages from the
+        // keyboard keeps the page clean. Only the mouse (and taps) show them;
+        // panels opened by shortcuts bring the top bar with them (panel != 0).
         key-pressed(event) => {
-            ReaderState.activity();
             if (event.modifiers.control && (event.text == "f" || event.text == "F") && !ReaderState.is-pdf) {
                 ReaderState.panel = 4;
                 return accept;
@@ -936,14 +944,14 @@ export component ReaderView inherits Rectangle {
                 }
                 IconButton {
                     y: 9px;
-                    icon: "\u{E8FD}";
+                    icon: Icons.contents;
                     colors: ReaderState.colors;
                     active: ReaderState.panel == 1;
                     clicked => { ReaderState.panel = ReaderState.panel == 1 ? 0 : 1; }
                 }
                 if ReaderState.pdf-book: IconButton {
                     y: 9px;
-                    icon: "\u{E8A9}";
+                    icon: Icons.pages;
                     colors: ReaderState.colors;
                     active: ReaderState.panel == 3;
                     clicked => {
@@ -967,7 +975,7 @@ export component ReaderView inherits Rectangle {
                 spacing: 4px;
                 if !ReaderState.is-pdf: IconButton {
                     y: 9px;
-                    icon: "\u{E767}";
+                    icon: Icons.read-aloud;
                     colors: ReaderState.colors;
                     active: ReaderState.speaking;
                     clicked => {
@@ -980,14 +988,14 @@ export component ReaderView inherits Rectangle {
                 }
                 if !ReaderState.is-pdf: IconButton {
                     y: 9px;
-                    icon: "\u{E721}";
+                    icon: Icons.search;
                     colors: ReaderState.colors;
                     active: ReaderState.panel == 4;
                     clicked => { ReaderState.panel = ReaderState.panel == 4 ? 0 : 4; }
                 }
                 IconButton {
                     y: 9px;
-                    icon: "\u{E8A4}";
+                    icon: Icons.bookmark;
                     colors: ReaderState.colors;
                     active: ReaderState.bookmarked;
                     clicked => { ReaderState.toggle-bookmark(); }
@@ -1384,13 +1392,13 @@ export component ReaderView inherits Rectangle {
                             color: ReaderState.colors.ink;
                             vertical-alignment: center;
                         }
-                        if i == ReaderState.font-index: Text {
+                        if i == ReaderState.font-index: Icon {
                             x: parent.width - 28px;
-                            text: "\u{E73E}";
-                            font-family: Theme.icon-font;
-                            font-size: 13px;
-                            color: ReaderState.colors.accent;
-                            vertical-alignment: center;
+                            width: 15px;
+                            height: 15px;
+                            source: Icons.check;
+                            size: 15px;
+                            tint: ReaderState.colors.accent;
                         }
                         font-touch := TouchArea {
                             clicked => { ReaderState.set-font(i); }
@@ -1558,17 +1566,17 @@ export component ReaderView inherits Rectangle {
             padding-right: 10px;
             spacing: 2px;
             IconButton {
-                icon: "\u{E892}";
+                icon: Icons.skip-back;
                 colors: ReaderState.colors;
                 clicked => { ReaderState.speech-skip(-1); }
             }
             IconButton {
-                icon: ReaderState.speech-paused ? "\u{E768}" : "\u{E769}";
+                icon: ReaderState.speech-paused ? Icons.play : Icons.pause;
                 colors: ReaderState.colors;
                 clicked => { ReaderState.speech-toggle(); }
             }
             IconButton {
-                icon: "\u{E893}";
+                icon: Icons.skip-forward;
                 colors: ReaderState.colors;
                 clicked => { ReaderState.speech-skip(1); }
             }
@@ -1586,14 +1594,14 @@ export component ReaderView inherits Rectangle {
                 clicked => { ReaderState.speech-faster(); }
             }
             IconButton {
-                icon: "\u{E916}";
+                icon: Icons.timer;
                 label: ReaderState.sleep-label;
                 colors: ReaderState.colors;
                 active: ReaderState.sleep-label != "Off";
                 clicked => { ReaderState.speech-sleep(); }
             }
             IconButton {
-                icon: "\u{E711}";
+                icon: Icons.clear;
                 colors: ReaderState.colors;
                 clicked => { ReaderState.speech-stop(); }
             }
@@ -1641,12 +1649,13 @@ export component ReaderView inherits Rectangle {
                     background: ReaderState.colors.ink.with-alpha(0.06);
                     border-width: 1px;
                     border-color: search-input.has-focus ? ReaderState.colors.accent.with-alpha(0.6) : transparent;
-                    Text {
-                        x: 11px;
-                        text: "\u{E721}";
-                        font-family: Theme.icon-font;
-                        font-size: 12px;
-                        color: ReaderState.colors.muted;
+                    Icon {
+                        x: 10px;
+                        width: 14px;
+                        height: 14px;
+                        source: Icons.search;
+                        size: 14px;
+                        tint: ReaderState.colors.muted;
                     }
                     search-scope := FocusScope {
                         x: 32px;
@@ -1718,11 +1727,12 @@ export component ReaderView inherits Rectangle {
                         width: 26px;
                         border-radius: 6px;
                         background: step-touch.has-hover ? ReaderState.colors.ink.with-alpha(0.08) : transparent;
-                        Text {
-                            text: d < 0 ? "\u{E70E}" : "\u{E70D}";
-                            font-family: Theme.icon-font;
-                            font-size: 10px;
-                            color: ReaderState.colors.ink;
+                        Icon {
+                            width: 14px;
+                            height: 14px;
+                            source: d < 0 ? Icons.chevron-up : Icons.chevron-down;
+                            size: 14px;
+                            tint: ReaderState.colors.ink;
                         }
                         step-touch := TouchArea {
                             clicked => { ReaderState.search-step(d); }

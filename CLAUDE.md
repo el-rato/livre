@@ -1,8 +1,13 @@
 # Livre — Context (read this first; open spec.md only for the section you need)
 
-**What:** a native Windows EPUB + PDF reader in **pure Rust**. End goal: Apple Books–level polish (original design). Built in layers: usable MVP first, then polish.
+**What:** a native EPUB + PDF reader for **Windows and Linux** in **pure Rust**. End goal: Apple Books–level polish (original design). Built in layers: usable MVP first, then polish.
 
 ## Locked decisions (don't re-ask)
+- Platforms: **Windows 10/11 x64 + Linux x64 (Wayland & X11)**, one codebase (spec §3.4). Slint **winit backend only** (Qt
+  backend off) + style pinned to `fluent` in build.rs, so both look the same. OS-specific code only behind `cfg(...)`.
+- Look: fonts **Inter** (UI) + **Literata** (serif), static 400/600/700 TTFs embedded via `import` in `theme.slint`.
+  Icons: **Lucide SVGs** in `assets/icons/` (ISC), listed in the `Icons` global, drawn with the `Icon` component
+  (`source`, `size`, `tint`). Never use system-only fonts (Segoe, Georgia) or icon-font code points.
 - UI: **Slint** (only `livre-app` depends on it). GPU: **wgpu** via Slint interop; page textures drawn with vello.
 - EPUB: **our own layout engine** (html5ever → CSS-subset cascade → parley lines → paginate). No webview, no Blitz (fallback idea only).
 - PDF: **PDFium preferred** (user, 2026-12-20: hayro text looked weak), **hayro fallback** when PDFium is missing or
@@ -10,15 +15,17 @@
 - Page turns: **slide** and **curl** (default; user asked for it early). Curl is CPU for now (`livre-render::curl`,
   cylinder model, back shows mirrored text at 24%); M6 moves the same geometry to a WGSL shader.
 - Reader UI: **immersive**: controls fade in on mouse move/tap and hide after 2 s.
-- Library: **both** import (copied to `%LOCALAPPDATA%\Livre\Library`) and watched folders (`notify`). SQLite (`rusqlite` + FTS5).
-- AI: **hybrid**. The offline WordNet dictionary always works; Claude API (user key in Credential Manager via `keyring`) adds:
+- Library: **both** import (copied to `<data>/Library`; data = `%LOCALAPPDATA%\Livre` / `~/.local/share/livre`) and watched folders (`notify`). SQLite (`rusqlite` + FTS5).
+- AI: **hybrid**. The offline WordNet dictionary always works; Claude API (user key in the OS keychain via `keyring`: Credential Manager / Secret Service) adds:
   word meaning in context, explain/simplify passage, spoiler-free "previously on" recap.
   Haiku 5.5 (`claude-haiku-5-5`) for quick tasks, Sonnet 5.5 (`claude-sonnet-5-5`) for recaps. Cache answers in SQLite.
-- v1 features: highlights/notes/bookmarks, themes & typography, dictionary & search, TTS (Windows SpeechSynthesis via windows-rs).
+- v1 features: highlights/notes/bookmarks, themes & typography, dictionary & search, TTS (`Speaker` trait: Windows SpeechSynthesis via windows-rs, Linux Speech Dispatcher).
 - Later: reading stats + goals/streaks (M8). Deferred: collections, touch/pen, Ask-the-book, local LLM, sync.
 
-- Release: **one self-contained `livre.exe`** (static CRT, embedded icon/version), published by `release.yml` on `v*` tags.
-  Future deps (PDFium M3, WordNet M5) must be embedded or downloaded on first use, never shipped as loose files.
+- Release (`release.yml` on `v*` tags): Windows **one self-contained `livre.exe`** (static CRT, embedded icon/version);
+  Linux **`Livre-<v>-linux-x64.tar.gz`** = one binary (links only glibc; built on ubuntu-22.04) + `packaging/linux/`
+  `livre.desktop` + `install.sh` (per-user, ~/.local). Linux app id `livre` (Wayland app_id / X11 WM_CLASS, set in main.rs).
+  Future deps (PDFium M3, WordNet M5) must be embedded or downloaded on first use (per platform), never shipped as loose files.
 
 ## Architecture rules
 - Workspace crates: `livre-app` (bin, Slint) · `livre-core` (types, DB, library) · `livre-epub` · `livre-layout` · `livre-pdf` · `livre-render` (wgpu, shaders) · `livre-dict` · `livre-ai` · `livre-tts`.
@@ -32,17 +39,21 @@
 - Animations 150–300 ms, ease-out or spring; no instant UI snaps (polish checklist, spec §13).
 
 ## Spec map (spec.md)
-§2 tech table · §3 architecture/threads · §4 library UI · §5 EPUB reader, layout engine, CSS subset, themes · §6 PDF · §7 annotations · §8 dictionary/search/TTS · §9 AI · §10 stats · §11 DB schema · §12 milestones · §13 polish checklist · §15 open questions
+§2 tech table · §3 architecture/threads/platforms (§3.4) · §4 library UI · §5 EPUB reader, layout engine, CSS subset, themes · §6 PDF · §7 annotations · §8 dictionary/search/TTS · §9 AI · §10 stats · §11 DB schema · §12 milestones · §13 polish checklist · §15 open questions
 
-## Dev environment (this machine)
-- Build via `.\dev.ps1 <cargo args>` (e.g. `.\dev.ps1 run`, `.\dev.ps1 test --workspace`). Plain `cargo` fails here:
+## Dev environment (two machines)
+- **Linux** (CachyOS, Hyprland/Wayland): plain `cargo run` / `cargo test --workspace` / `cargo clippy --workspace --all-targets -- -D warnings`.
+  rustup lives in `~/.cargo/bin`. No -dev packages needed. Windows exe from here: `cargo xwin build --release -p livre-app
+  --target x86_64-pc-windows-msvc` (cargo-xwin installed; uses system clang-cl/lld-link/llvm-rc). First full build ~4 min.
+  Check a window's app id with `hyprctl clients`. Test the Ubuntu 22.04 CI build locally with docker (`ubuntu:22.04`).
+- **Windows:** build via `.\dev.ps1 <cargo args>` (e.g. `.\dev.ps1 run`, `.\dev.ps1 test --workspace`). Plain `cargo` fails there:
   VS Community has link.exe but no CRT libs, so the script loads Build Tools' vcvars64; long paths overflow MAX_PATH, so the target dir is short.
-- Rust 1.100 stable (MSRV 1.96 for parley 0.14), Windows SDK 10.0.26100. First full build ~11 min; incremental is fast.
+  PowerShell eats a bare `--`: write `.\dev.ps1 clippy --workspace --all-targets '--' -D warnings`. Windows SDK 10.0.26100.
+- Rust 1.100 stable on both (MSRV 1.96 for parley 0.14). Windows first full build ~11 min; incremental is fast.
 - Don't point `CARGO_TARGET_DIR` at the temp scratchpad: it gets cleaned mid-build. `dev.ps1`'s default
-  (`%LOCALAPPDATA%\livre-target`) is the build cache.
+  (`%LOCALAPPDATA%\livre-target`) is the build cache on Windows.
 - Dev profile optimises all deps + livre-layout/render/epub (opt-level 3): debug builds must still turn pages smoothly.
-- `LIVRE_DATA_DIR` overrides the data root (%LOCALAPPDATA%\Livre) for test runs.
-- PowerShell eats a bare `--`: write `.\dev.ps1 clippy --workspace --all-targets '--' -D warnings`.
+- `LIVRE_DATA_DIR` overrides the data root for test runs.
 - Slint widgets aren't in the accessibility tree and ignore background clicks: for UI checks, launch with a prepared
   data dir (settings.json, or book paths as CLI args to import them) and screenshot; clicking needs full-screen control.
 - Sample books: `python tools/make_samples.py <outdir>` (EPUBs with/without PNG covers + a stub PDF).
@@ -60,8 +71,8 @@
 - `livre-app` (4 tests): `library_ui.rs` owns the UI-thread `Library` + cover `Image` cache; workers open their own
   `Library` and call `refresh-requested` / `show-toast` via `invoke_from_event_loop`. Drag-and-drop via
   `slint::winit_030` window events (batched 150 ms). CLI args are imported. Window is centered/fitted to the monitor on launch.
-- `ui/`: `books.slint` (BookItem, BookCover w/ generated cloth cover + spine, BookCard w/ shared baseline + hover lift,
-  BookGrid = absolute-positioned wrapping grid in a Flickable, BookRow), `components.slint` (+ GhostButton, Segmented,
+- `ui/`: `theme.slint` (Theme tokens, embedded fonts, `Icons` = Lucide SVGs), `books.slint` (BookItem, BookCover w/ generated cloth cover + spine, BookCard w/ shared baseline + hover lift,
+  BookGrid = absolute-positioned wrapping grid in a Flickable, BookRow), `components.slint` (`Icon`, SidebarItem, PrimaryButton, EmptyState, GhostButton, Segmented,
   SearchField), `pages.slint` (Home rows, Library w/ search/filter/sort, PdfPage, Settings w/ watched folders,
   ReaderPlaceholder), `app.slint` (overlays: reader, drop target, toast; Esc closes reader).
 
@@ -153,6 +164,17 @@
   arriving mid-test (keys still worked): result-row click and player buttons not click-verified.
   Left: library FTS5 search, global Highlights view, highlights in PDF page view.
 - v0.1.0 released from `m3/pdf-reader` (2026-12-20) via `release.yml` tag build.
+- [x] Cross-platform (2026-12-20, merged to main as PR #1): Linux support (winit-only Slint, fluent style, bundled
+      Inter/Literata + Lucide SVG icons, app id + .desktop, XDG data dir, CI + release matrix windows/ubuntu-22.04).
+      Merged into this branch the same day; the reader, PDFium and TTS were then ported to Linux (see Platforms).
+      Port of M2–M5 to Linux (2026-12-20): PDFium per target in `vendor/pdfium/{win-x64,linux-x64}` (old flat
+      layout still works), unpacked as `pdfium-<b>.dll` / `libpdfium-<b>.so`; release.yml fetches per platform.
+      Reader fonts bundled in `livre_layout::fonts` (Literata default, Source Serif 4, EB Garamond, Atkinson
+      Hyperlegible, Inter; unknown saved fonts such as v0.1.0's Georgia → Literata). TTS on Linux = `livre-tts/spd.rs`,
+      a pure-Rust SSIP client (auto-spawns `speech-dispatcher`, SSML `<mark/>` per word, words trimmed of punctuation);
+      tested live against speechd+espeak-ng in Docker. Keys no longer reveal the reader's bars (only the mouse does).
+      Linux UI testing: `hyprctl dispatch 'hl.dsp.send_shortcut({mods="", key="Right", window="pid:N"})'` (Lua syntax)
+      sends keys; synthetic Ctrl combos didn't register, so Ctrl+F/D/= are unverified on Linux.
 - [ ] M2 EPUB reader (pushed, not merged) · M3 PDF ← **now** · M4 Annotations · M5 Dict/Search/TTS · M6 Curl · M7 AI · M8 Stats · M9 Ship
 
 _Update the Status list and add new locked decisions here as work progresses. Keep this file short._

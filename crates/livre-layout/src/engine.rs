@@ -21,8 +21,9 @@ pub type Brush = u8;
 pub const BRUSH_TEXT: Brush = 0;
 pub const BRUSH_LINK: Brush = 1;
 
-/// Fallback fonts used after whatever the book or the reader asks for.
-const FALLBACK_FAMILIES: &str = "Georgia, \"Times New Roman\", serif";
+/// Fallback fonts used after whatever the book or the reader asks for: the
+/// bundled default first, so books look the same on every OS.
+const FALLBACK_FAMILIES: &str = "Literata, serif";
 
 const ORPHANS: usize = 2;
 const WIDOWS: usize = 2;
@@ -50,7 +51,7 @@ pub struct ReadingStyle {
 impl Default for ReadingStyle {
     fn default() -> Self {
         Self {
-            font_family: Some("Georgia".into()),
+            font_family: Some(crate::fonts::DEFAULT_FAMILY.into()),
             font_size: 19.0,
             line_height: 1.5,
             justify: true,
@@ -202,8 +203,10 @@ impl Default for LayoutEngine {
 
 impl LayoutEngine {
     pub fn new() -> Self {
+        let mut fcx = FontContext::new();
+        crate::fonts::register(&mut fcx);
         Self {
-            fcx: FontContext::new(),
+            fcx,
             lcx: LayoutContext::new(),
             hyphenators: Hyphenators::default(),
         }

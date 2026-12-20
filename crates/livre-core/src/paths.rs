@@ -1,6 +1,7 @@
 //! Where Livre keeps its files.
 //!
-//! Default root: `%LOCALAPPDATA%\Livre`. Override with the `LIVRE_DATA_DIR`
+//! Default root: `%LOCALAPPDATA%\Livre` on Windows, `$XDG_DATA_HOME/livre`
+//! (`~/.local/share/livre`) on Linux. Override with the `LIVRE_DATA_DIR`
 //! environment variable (used by tests and development runs).
 
 use std::path::{Path, PathBuf};
@@ -16,6 +17,9 @@ pub enum PathsError {
     },
 }
 
+/// Folder name under the platform's local data dir (Linux convention is lowercase).
+const APP_DIR_NAME: &str = if cfg!(windows) { "Livre" } else { "livre" };
+
 #[derive(Debug, Clone)]
 pub struct AppPaths {
     root: PathBuf,
@@ -28,7 +32,7 @@ impl AppPaths {
             Some(dir) => PathBuf::from(dir),
             None => dirs::data_local_dir()
                 .ok_or(PathsError::NoDataDir)?
-                .join("Livre"),
+                .join(APP_DIR_NAME),
         };
         Self::at(root)
     }

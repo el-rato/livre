@@ -6,7 +6,13 @@ fn main() {
     // main-thread stack on Windows overflows in release builds.
     std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
-        .spawn(|| slint_build::compile("../../ui/app.slint").expect("failed to compile Slint UI"))
+        .spawn(|| {
+            // Pin the widget style so Windows and Linux render the same UI (the default
+            // style depends on the build machine, e.g. "qt" when Qt is installed).
+            let config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
+            slint_build::compile_with_config("../../ui/app.slint", config)
+                .expect("failed to compile Slint UI")
+        })
         .expect("spawn Slint compiler thread")
         .join()
         .expect("Slint compiler thread panicked");
@@ -26,33 +32,58 @@ fn main() {
 }
 
 /// Compress PDFium into OUT_DIR so `pdfium.rs` can embed it, and turn on
-/// `cfg(livre_pdfium)`. The DLL comes from `LIVRE_PDFIUM_DLL` or
-/// `vendor/pdfium/bin/pdfium.dll` (see vendor/README.md); without one the
-/// app still builds and reads PDFs with hayro alone.
+/// `cfg(livre_pdfium)`. The library is picked for the *target* OS, so a Linux
+/// machine can cross-build the Windows exe: `vendor/pdfium/win-x64/bin/pdfium.dll`
+/// or `vendor/pdfium/linux-x64/lib/libpdfium.so` (see vendor/README.md), or
+/// `LIVRE_PDFIUM_LIB` (`LIVRE_PDFIUM_DLL` also works). Without one the app
+/// still builds and reads PDFs with hayro alone.
 fn embed_pdfium() {
     println!("cargo::rustc-check-cfg=cfg(livre_pdfium)");
+    println!("cargo::rerun-if-env-changed=LIVRE_PDFIUM_LIB");
     println!("cargo::rerun-if-env-changed=LIVRE_PDFIUM_DLL");
     let vendor = Path::new("../../vendor/pdfium");
-    let dll = std::env::var_os("LIVRE_PDFIUM_DLL")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| vendor.join("bin/pdfium.dll"));
-    println!("cargo::rerun-if-changed={}", dll.display());
-    let Ok(bytes) = std::fs::read(&dll) else {
+    let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
+    let candidates = if windows {
+        // The flat layout is what vendor/README.md described before Linux support.
+        vec![vendor.join("win-x64"), vendor.to_path_buf()]
+    } else {
+        vec![vendor.join("linux-x64")]
+    };
+    let rel = if windows {
+        "bin/pdfium.dll"
+    } else {
+        "lib/libpdfium.so"
+    };
+    let (lib, dir) = match std::env::var_os("LIVRE_PDFIUM_LIB")
+        .or_else(|| std::env::var_os("LIVRE_PDFIUM_DLL"))
+    {
+        Some(path) => (PathBuf::from(path), candidates[0].clone()),
+        None => {
+            let dir = candidates
+                .iter()
+                .find(|d| d.join(rel).exists())
+                .unwrap_or(&candidates[0])
+                .clone();
+            (dir.join(rel), dir)
+        }
+    };
+    println!("cargo::rerun-if-changed={}", lib.display());
+    let Ok(bytes) = std::fs::read(&lib) else {
         println!(
             "cargo::warning=PDFium not found at {}: PDFs will use hayro only",
-            dll.display()
+            lib.display()
         );
         return;
     };
     // pdfium-binaries ships a VERSION file with BUILD=<chromium build>.
-    let build = std::fs::read_to_string(vendor.join("VERSION"))
+    let build = std::fs::read_to_string(dir.join("VERSION"))
         .ok()
         .and_then(|v| {
             v.lines()
                 .find_map(|l| l.strip_prefix("BUILD=").map(str::to_owned))
         })
         .unwrap_or_else(|| "unknown".into());
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("pdfium.dll.z");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("pdfium.z");
     let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
     enc.write_all(&bytes).unwrap();
     std::fs::write(&out, enc.finish().unwrap()).expect("writing compressed PDFium");

@@ -1,39 +1,80 @@
 # Livre
 
+A native EPUB + PDF reader for **Windows and Linux**, in pure Rust (Slint). See [spec.md](spec.md) for the plan and
+[CLAUDE.md](CLAUDE.md) for a compact project summary.
+
 ## Download
 
-Grab `Livre-<version>-windows-x64.exe` from the [Releases](../../releases) page and run it: it is a single
-self-contained file, with no installer and no runtime to install (Windows 10/11, 64-bit). Windows SmartScreen may warn
-about an unsigned app the first time: choose *More info → Run anyway*.
+Get the latest build from the [Releases](../../releases) page.
 
-A native Windows EPUB + PDF reader in pure Rust (Slint). See [spec.md](spec.md) for the plan and [CLAUDE.md](CLAUDE.md) for a compact project summary.
+**Windows 10/11 (64-bit):** download `Livre-<version>-windows-x64.exe` and run it. It is a single self-contained file:
+no installer, no runtime to install. The first time, Windows SmartScreen may warn about an unsigned app: choose
+*More info → Run anyway*.
+
+**Linux (x86-64, Wayland or X11):** download `Livre-<version>-linux-x64.tar.gz`, then:
+
+```sh
+tar xzf Livre-*-linux-x64.tar.gz
+cd Livre-*-linux-x64
+./install.sh            # installs for your user only (~/.local), no root needed
+```
+
+Livre then appears in your app launcher and opens EPUB and PDF files. Remove it with `./install.sh --uninstall`. You can
+also skip installing and run `./livre` directly.
 
 ## Build & run
 
-Requires Rust (stable, via rustup) and the Visual Studio C++ Build Tools.
+You need Rust (stable, via [rustup](https://rustup.rs)). The version is pinned by `rust-toolchain.toml`.
+
+**Linux:** just a C compiler (`gcc`/`clang`, for the bundled SQLite). No `-dev` packages are needed: Wayland, X11 and
+fontconfig are loaded at runtime.
+
+```sh
+cargo run                      # debug build
+cargo run --release            # optimized build
+./packaging/linux/install.sh   # after `cargo build --release`: install it into your app launcher
+```
+
+**Windows:** you also need the Visual Studio C++ Build Tools. `dev.ps1` runs cargo inside the Build Tools environment:
 
 ```powershell
-.\dev.ps1 run            # debug build (wraps cargo with the VS Build Tools env)
+.\dev.ps1 run            # debug build
 .\dev.ps1 run --release  # optimized build
 ```
 
-Data lives in `%LOCALAPPDATA%\Livre` (settings, logs, imported books). Set `LIVRE_DATA_DIR` to use another folder.
+**The Windows exe, built from Linux** (cross-compiling with [cargo-xwin](https://github.com/rust-cross/cargo-xwin);
+needs `clang`, `lld` and `llvm`):
+
+```sh
+rustup target add x86_64-pc-windows-msvc
+cargo install --locked cargo-xwin
+cargo xwin build --release -p livre-app --target x86_64-pc-windows-msvc
+# → target/x86_64-pc-windows-msvc/release/livre.exe
+```
+
+Data (settings, logs, imported books) lives in `%LOCALAPPDATA%\Livre` on Windows and `~/.local/share/livre` on Linux.
+Set `LIVRE_DATA_DIR` to use another folder.
 
 ## Checks
 
-```powershell
-.\dev.ps1 fmt --all '--' --check
-.\dev.ps1 clippy --workspace --all-targets '--' -D warnings
-.\dev.ps1 test --workspace
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
+
+On Windows, use `.\dev.ps1` in place of `cargo`, and quote the separator: `.\dev.ps1 clippy --workspace --all-targets '--' -D warnings`.
+CI runs all three on both Windows and Ubuntu.
 
 ## Releasing
 
-Every release is one `livre.exe`: the C runtime is linked statically (`.cargo/config.toml`), and the icon and version
-info are embedded by `crates/livre-app/build.rs` (icon drawn by `assets/make_icon.py`).
-
 1. Bump `version` in the root `Cargo.toml`.
 2. Tag and push: `git tag v0.1.0` then `git push origin v0.1.0`.
-3. `.github/workflows/release.yml` tests, builds `Livre-v0.1.0-windows-x64.exe` plus `SHA256SUMS.txt`, and publishes a
-   GitHub Release with generated notes. Tags with a hyphen (`v0.2.0-beta.1`) become pre-releases.
-   Running the workflow manually builds the exe as a downloadable artifact without releasing.
+3. `.github/workflows/release.yml` tests and builds on both OSes, then publishes one GitHub Release with
+   `Livre-v0.1.0-windows-x64.exe`, `Livre-v0.1.0-linux-x64.tar.gz` and `SHA256SUMS.txt`, plus generated notes. Tags with a
+   hyphen (`v0.2.0-beta.1`) become pre-releases. Running the workflow by hand builds the packages as downloadable
+   artifacts without releasing.
+
+The Windows exe links the C runtime statically (`.cargo/config.toml`), and `crates/livre-app/build.rs` embeds its icon and
+version info (the icon is drawn by `assets/make_icon.py`). The Linux binary links only glibc. It is built on Ubuntu 22.04
+so it also runs on older distributions.

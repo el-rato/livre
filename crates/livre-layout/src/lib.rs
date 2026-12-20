@@ -7,6 +7,7 @@
 pub mod css;
 pub mod dom;
 pub mod engine;
+pub mod fonts;
 pub mod hyphenate;
 pub mod select;
 pub mod style;

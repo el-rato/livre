@@ -1,5 +1,5 @@
 import { Theme, ThemeMode, Icons } from "theme.slint";
-import { SidebarItem } from "components.slint";
+import { Icon, SidebarItem } from "components.slint";
 import { BookItem } from "books.slint";
 import { HomePage, LibraryPage, PdfPage, PlaceholderPage, SettingsPage } from "pages.slint";
 import { ReaderView, ReaderState, TocItem, ReaderSwatch, ReaderColors, ThumbItem, ScrollPage, PageRect, NoteItem, DefineRow, SearchRow } from "reader.slint";
@@ -225,12 +225,10 @@ export component AppWindow inherits Window {
             VerticalLayout {
                 alignment: center;
                 spacing: 10px;
-                Text {
-                    text: Icons.add;
-                    font-family: Theme.icon-font;
-                    font-size: 44px;
-                    color: Theme.accent;
-                    horizontal-alignment: center;
+                Icon {
+                    source: Icons.add;
+                    size: 44px;
+                    tint: Theme.accent;
                 }
                 Text {
                     text: "Drop to add to your library";

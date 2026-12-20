@@ -1,6 +1,6 @@
 [package]
 name = "livre-tts"
-description = "Read-aloud with Windows speech synthesis, reporting the word being spoken."
+description = "Read-aloud (Windows SpeechSynthesis, Linux Speech Dispatcher), reporting the word being spoken."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

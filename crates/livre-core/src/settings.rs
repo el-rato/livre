@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeMode {
-    /// Follow Windows light/dark mode.
+    /// Follow the system light/dark mode.
     #[default]
     Auto,
     Original,
@@ -91,7 +91,7 @@ impl Default for ReaderPrefs {
     fn default() -> Self {
         Self {
             theme: ReaderTheme::Original,
-            font: Some("Georgia".into()),
+            font: Some("Literata".into()),
             font_size: 19.0,
             line_spacing: 1.5,
             margins: 56.0,

@@ -6,10 +6,18 @@ fn hayro(data: Vec<u8>) -> Result<PdfDocument> {
     PdfDocument::with_backend(Box::new(HayroBackend::new(data)?))
 }
 
-/// The DLL `vendor/pdfium` holds (see its README), if it's been fetched.
+/// This OS's PDFium library from `vendor/pdfium` (see its README), if fetched.
 fn pdfium_dll() -> Option<std::path::PathBuf> {
-    let dll = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/pdfium/bin/pdfium.dll");
-    dll.exists().then_some(dll)
+    let vendor = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/pdfium");
+    let candidates = if cfg!(windows) {
+        vec![
+            vendor.join("win-x64/bin/pdfium.dll"),
+            vendor.join("bin/pdfium.dll"),
+        ]
+    } else {
+        vec![vendor.join("linux-x64/lib/libpdfium.so")]
+    };
+    candidates.into_iter().find(|p| p.exists())
 }
 
 #[test]

@@ -47,16 +47,28 @@ use pdf::PdfSource;
 // Settings tables
 // ---------------------------------------------------------------------------
 
-/// Fonts offered in the Aa panel. All ship with Windows.
-const FONTS: [(&str, Option<&str>); 7] = [
+/// Fonts offered in the Aa panel: the publisher's own, then the fonts bundled
+/// in `livre_layout::fonts` (so every OS offers the same list).
+const FONTS: [(&str, Option<&str>); 6] = [
     ("Original", None),
-    ("Georgia", Some("Georgia")),
-    ("Palatino Linotype", Some("Palatino Linotype")),
-    ("Constantia", Some("Constantia")),
-    ("Cambria", Some("Cambria")),
-    ("Segoe UI", Some("Segoe UI")),
-    ("Verdana", Some("Verdana")),
+    ("Literata", Some("Literata")),
+    ("Source Serif 4", Some("Source Serif 4")),
+    ("EB Garamond", Some("EB Garamond")),
+    ("Atkinson Hyperlegible", Some("Atkinson Hyperlegible")),
+    ("Inter", Some("Inter")),
 ];
+
+/// The Aa panel entry for a saved font. A font that isn't offered any more
+/// (v0.1.0 listed Windows fonts such as Georgia) reads as the default.
+fn font_index(font: &Option<String>) -> usize {
+    match font {
+        None => 0,
+        Some(name) => FONTS
+            .iter()
+            .position(|(_, f)| *f == Some(name.as_str()))
+            .unwrap_or(1),
+    }
+}
 const SIZES: [f32; 10] = [14.0, 15.0, 16.0, 17.0, 19.0, 21.0, 23.0, 26.0, 29.0, 32.0];
 const SPACINGS: [f32; 3] = [1.3, 1.5, 1.75];
 const MARGINS: [f32; 3] = [28.0, 56.0, 96.0];
@@ -177,7 +189,7 @@ fn ease_in_out(t: f32) -> f32 {
 
 fn reading_style(prefs: &ReaderPrefs) -> ReadingStyle {
     ReadingStyle {
-        font_family: prefs.font.clone(),
+        font_family: FONTS[font_index(&prefs.font)].1.map(String::from),
         font_size: prefs.font_size,
         line_height: prefs.line_spacing,
         justify: prefs.justify,
@@ -2156,11 +2168,7 @@ impl Reader {
         let p = &self.prefs;
         state.set_colors(ui_colors(p.theme));
         state.set_theme_index(p.theme.index() as i32);
-        let font = FONTS
-            .iter()
-            .position(|(_, f)| f.map(String::from) == p.font)
-            .unwrap_or(0);
-        state.set_font_index(font as i32);
+        state.set_font_index(font_index(&p.font) as i32);
         state.set_size_label(format!("{} pt", (p.font_size * 0.75).round()).into());
         state.set_spacing_index(nearest(&SPACINGS, p.line_spacing) as i32);
         state.set_margin_index(nearest(&MARGINS, p.margins) as i32);
@@ -2177,6 +2185,18 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_fonts_map_to_the_panel() {
+        assert_eq!(font_index(&None), 0);
+        assert_eq!(font_index(&Some("EB Garamond".into())), 3);
+        // Windows-only fonts saved by v0.1.0 read as the default.
+        assert_eq!(font_index(&Some("Georgia".into())), 1);
+        assert_eq!(FONTS[1].1, Some(livre_layout::fonts::DEFAULT_FAMILY));
+        // Every bundled family is offered, in the same order.
+        let offered: Vec<_> = FONTS.iter().filter_map(|f| f.1).collect();
+        assert_eq!(offered, livre_layout::fonts::FAMILIES);
+    }
 
     #[test]
     fn nearest_step() {

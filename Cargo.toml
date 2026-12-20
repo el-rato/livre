@@ -46,7 +46,18 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tracing-appender = "0.2"
 dirs = "6"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-slint = { version = "1.13", features = ["unstable-winit-030", "raw-window-handle-06"] }
+# winit only (no Qt backend): the same backend on Windows and Linux, and no Qt dependency
+# when the Linux build machine happens to have Qt installed. Linux gets both Wayland and X11.
+slint = { version = "1.13", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "accessibility",
+    "backend-winit",
+    "renderer-femtovg",
+    "renderer-software",
+    "unstable-winit-030",
+    "raw-window-handle-06",
+] }
 slint-build = "1"
 tempfile = "3"
 

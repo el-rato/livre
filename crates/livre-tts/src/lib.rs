@@ -1,4 +1,4 @@
-//! Read-aloud with Windows speech synthesis.
+//! Read-aloud: Windows speech synthesis (WinRT) and, on Linux, Speech Dispatcher.
 //!
 //! A [`Speaker`] owns a thread with the synthesizer and a media player. Each
 //! [`Speaker::speak`] synthesizes one piece of text, plays it, and reports
@@ -31,6 +31,7 @@ pub struct Speaker {
 }
 
 /// Byte offset of each UTF-16 index of `text` (one past the end included).
+#[cfg(any(windows, test))]
 fn utf16_to_bytes(text: &str) -> Vec<usize> {
     let mut map = Vec::with_capacity(text.len() + 1);
     for (i, c) in text.char_indices() {
@@ -150,14 +151,119 @@ fn run(rx: Receiver<Req>, events: &dyn Fn(u64, Event)) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn run(rx: Receiver<Req>, events: &dyn Fn(u64, Event)) {
+    let mut conn: Option<spd::Conn> = None;
+    // The utterance being spoken: our id, Speech Dispatcher's message id, and
+    // the byte range of each word (indexed by its SSML mark).
+    let mut current: Option<(u64, u64, Vec<Range<usize>>)> = None;
+    loop {
+        let req = if current.is_some() {
+            match rx.recv_timeout(Duration::from_millis(30)) {
+                Ok(req) => Some(req),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match rx.recv() {
+                Ok(req) => Some(req),
+                Err(_) => break,
+            }
+        };
+        match req {
+            Some(Req::Speak { id, text, rate }) => {
+                current = None;
+                if conn.as_ref().is_some_and(|c| !c.alive()) {
+                    conn = None;
+                }
+                if conn.is_none() {
+                    match spd::Conn::open() {
+                        Ok(c) => conn = Some(c),
+                        Err(err) => {
+                            events(id, Event::Failed(err));
+                            continue;
+                        }
+                    }
+                }
+                let Some(c) = &mut conn else { continue };
+                let (ssml, words) = spd::ssml_with_marks(&text);
+                match c.speak(&ssml, rate) {
+                    Ok(msg) => current = Some((id, msg, words)),
+                    Err(err) => {
+                        conn = None;
+                        events(
+                            id,
+                            Event::Failed(format!("Couldn't read this aloud: {err}")),
+                        );
+                    }
+                }
+            }
+            Some(Req::Pause) => {
+                if let Some(c) = &mut conn {
+                    let _ = c.command("PAUSE self");
+                }
+            }
+            Some(Req::Resume) => {
+                if let Some(c) = &mut conn {
+                    let _ = c.command("RESUME self");
+                }
+            }
+            Some(Req::Stop) => {
+                if let Some(c) = &mut conn {
+                    let _ = c.command("CANCEL self");
+                }
+                current = None;
+            }
+            None => {}
+        }
+        // Follow the speech: the word just reached, and the end.
+        if let (Some(c), Some((id, msg, words))) = (&conn, current.as_ref()) {
+            let (id, msg) = (*id, *msg);
+            let mut done = None;
+            for ev in c.events() {
+                match ev {
+                    spd::Ev::Mark { msg: m, mark } if m == msg => {
+                        if let Some(word) = mark.parse::<usize>().ok().and_then(|i| words.get(i)) {
+                            events(id, Event::Word(word.clone()));
+                        }
+                    }
+                    spd::Ev::End { msg: m } if m == msg => done = Some(Event::Finished),
+                    spd::Ev::Lost => {
+                        done = Some(Event::Failed(
+                            "Speech Dispatcher stopped responding.".into(),
+                        ))
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(ev) = done {
+                if matches!(ev, Event::Failed(_)) {
+                    conn = None;
+                }
+                current = None;
+                events(id, ev);
+            }
+        }
+    }
+    if let Some(c) = &mut conn {
+        let _ = c.command("CANCEL self");
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn run(rx: Receiver<Req>, events: &dyn Fn(u64, Event)) {
     while let Ok(req) = rx.recv() {
         if let Req::Speak { id, .. } = req {
-            events(id, Event::Failed("Reading aloud needs Windows.".into()));
+            events(
+                id,
+                Event::Failed("Reading aloud isn't available on this system.".into()),
+            );
         }
     }
 }
+
+#[cfg(target_os = "linux")]
+mod spd;
 
 #[cfg(windows)]
 mod win {
