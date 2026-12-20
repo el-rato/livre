@@ -75,6 +75,14 @@ pub struct ReaderPrefs {
     pub margins: f32,
     pub justify: bool,
     pub page_turn: PageTurn,
+    /// PDFs as printed pages instead of reflowed text.
+    pub pdf_original: bool,
+    /// Page view zoom, as a multiple of "fit".
+    pub pdf_zoom: f32,
+    /// Page view: two pages side by side when the window is wide.
+    pub pdf_spread: bool,
+    /// Page view: one continuous scrolling list instead of page turns.
+    pub pdf_scroll: bool,
 }
 
 impl Default for ReaderPrefs {
@@ -87,6 +95,10 @@ impl Default for ReaderPrefs {
             margins: 56.0,
             justify: true,
             page_turn: PageTurn::Curl,
+            pdf_original: false,
+            pdf_zoom: 1.0,
+            pdf_spread: true,
+            pdf_scroll: false,
         }
     }
 }

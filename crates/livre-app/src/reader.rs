@@ -1,28 +1,38 @@
-//! The EPUB reader: a worker thread that lays out and renders pages, and the
+//! The reader: a worker thread that lays out and renders pages, and the
 //! UI-thread controller that animates turns and handles the reader's controls.
 //!
-//! The worker owns the book, the layout engine and the page renderer. It always
+//! The worker owns the book as a [`PageSource`] (EPUB: our layout engine and
+//! page renderer; PDF: hayro through livre-pdf). It always
 //! keeps the previous, current and next pages rendered, so a turn only has to
 //! slide images that already exist. Positions are saved as locators.
 
 use std::cell::RefCell;
-use std::io::Cursor;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use livre_core::{
     AppPaths, Book, Format, Library, Locator, PageTurn, ReaderPrefs, ReaderTheme, Settings,
 };
-use livre_epub::{EpubBook, resolve_path};
-use livre_layout::{Chapter, LayoutEngine, ReadingStyle, Resources, Viewport};
-use livre_render::{Curl, CurlStyle, PageRenderer, RenderedPage, Theme, render_curl};
+use livre_epub::EpubBook;
+use livre_layout::{ReadingStyle, Viewport};
+use livre_pdf::PdfDocument;
+use livre_render::{Curl, CurlStyle, Theme, render_curl};
 use slint::{
     Color, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString,
     Timer, TimerMode, VecModel, Weak,
 };
 
-use crate::{AppWindow, ReaderColors, ReaderState, ReaderSwatch, TocItem};
+use crate::{AppWindow, ReaderColors, ReaderState, ReaderSwatch, ScrollPage, ThumbItem, TocItem};
+
+mod epub;
+mod pdf;
+mod reflow;
+
+use epub::EpubSource;
+use pdf::PdfSource;
 
 // ---------------------------------------------------------------------------
 // Settings tables
@@ -46,6 +56,8 @@ const MARGIN_Y: f32 = 52.0;
 /// Text measure in ems: keeps lines readable in wide windows.
 const MEASURE_EMS: f32 = 34.0;
 const TURN_MS: u64 = 300;
+/// Page view zoom steps, as multiples of fit.
+const ZOOMS: [f32; 8] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0];
 /// A full curl turn (click, key or wheel).
 const CURL_MS: f32 = 480.0;
 /// Where the corner goes when a sheet has fully turned: past the left edge
@@ -186,6 +198,26 @@ enum Cmd {
     },
     Toc(usize),
     Scrub(f32),
+    /// Go to a position (e.g. a page picked from the thumbnails).
+    GoTo(Locator),
+    /// Continuous scroll moved to a position: remember it, update labels.
+    SetPos(Locator),
+    /// Continuous scroll: page heights at this width (device px).
+    ScrollLayout {
+        width_px: u32,
+        token: u64,
+    },
+    /// Continuous scroll: draw these pages (page, height px).
+    ScrollRender {
+        pages: Vec<(usize, u32)>,
+        width_px: u32,
+        token: u64,
+    },
+    /// Page view zoom (multiple of fit) and whether spreads are allowed.
+    Zoom {
+        zoom: f32,
+        spread: bool,
+    },
     /// Draw the current sheet (forward) or the previous one (backward)
     /// curling over the page beneath. Points are fractions of the page size.
     Curl {
@@ -210,12 +242,18 @@ struct Frame {
     page_hint: String,
     progress: f32,
     toc_current: Option<usize>,
+    /// Zoom in effect (page view; 1 elsewhere).
+    zoom: f32,
+    /// The PDF page being read, if this is a PDF.
+    pdf_page: Option<usize>,
 }
 
 enum Msg {
     Opened {
         title: String,
         toc: Vec<(String, usize)>,
+        /// Shown as printed pages (a PDF in page view).
+        fixed: bool,
     },
     Frame(Box<Frame>),
     Curl {
@@ -223,43 +261,84 @@ enum Msg {
         page: PageBuf,
     },
     Failed(String),
+    ScrollLayout {
+        token: u64,
+        heights: Vec<u32>,
+        /// The page being read, and how far into it (0..1).
+        at: (usize, f32),
+    },
+    ScrollPage {
+        token: u64,
+        page: usize,
+        image: PageBuf,
+    },
 }
 
-struct EpubResources<'a>(&'a EpubBook);
-
-impl Resources for EpubResources<'_> {
-    fn resolve(&self, base: &str, href: &str) -> String {
-        resolve_path(base, href)
-    }
-    fn stylesheet(&self, path: &str) -> Option<String> {
-        self.0.read_string(path).ok()
-    }
-    fn image_size(&self, path: &str) -> Option<(u32, u32)> {
-        let bytes = self.0.read(path).ok()?;
-        image::ImageReader::new(Cursor::new(bytes))
-            .with_guessed_format()
-            .ok()?
-            .into_dimensions()
-            .ok()
-    }
-}
-
-/// Position: (spine index, page within that chapter).
+/// Position: (section, page within it). EPUB sections are spine documents;
+/// a PDF is one section.
 type Pos = (usize, usize);
+
+/// What the footer and contents panel show for a page.
+struct Labels {
+    chapter_title: String,
+    page_label: String,
+    page_hint: String,
+    toc_current: Option<usize>,
+}
+
+/// A book format, as the reader worker sees it: positions, pages and labels.
+/// The worker does the rest (turns, curls, caching, saving the position).
+trait PageSource {
+    /// New page area, device scale or reading style. Returns whether the
+    /// pagination changed (positions must be located again).
+    fn configure(&mut self, viewport: Viewport, scale: f32, style: &ReadingStyle) -> bool;
+    fn set_theme(&mut self, theme: &Theme);
+    fn locate(&mut self, loc: Locator) -> Pos;
+    fn locator(&self, pos: Pos) -> Option<Locator>;
+    fn next(&mut self, pos: Pos) -> Option<Pos>;
+    fn prev(&mut self, pos: Pos) -> Option<Pos>;
+    fn render(&mut self, pos: Pos) -> PageBuf;
+    fn progress(&self, pos: Pos) -> f32;
+    fn labels(&self, pos: Pos) -> Labels;
+    fn toc_target(&mut self, index: usize) -> Option<Pos>;
+    fn scrub(&mut self, fraction: f32) -> Pos;
+    /// Page size in logical px (every page of a book has the same size).
+    fn page_size(&self) -> (f32, f32);
+    /// Page view zoom; `true` if anything changed.
+    fn set_zoom(&mut self, _zoom: f32, _spread: bool) -> bool {
+        false
+    }
+    /// The zoom in effect at `pos`.
+    fn zoom(&mut self, _pos: Pos) -> f32 {
+        1.0
+    }
+    /// Continuous scroll: each page's height at `width_px` (page view only).
+    fn scroll_layout(&mut self, _width_px: u32) -> Option<Vec<u32>> {
+        None
+    }
+    fn render_scroll(&mut self, _page: usize, _width_px: u32, _height_px: u32) -> Option<PageBuf> {
+        None
+    }
+    fn has_background_work(&self) -> bool {
+        false
+    }
+    /// One piece of background work near `here`; true when the labels
+    /// should be refreshed.
+    fn background_step(&mut self, _here: Pos) -> bool {
+        false
+    }
+}
 
 struct Worker {
     book_id: i64,
-    book: EpubBook,
+    source: Box<dyn PageSource>,
     library: Option<Library>,
-    engine: LayoutEngine,
-    renderer: PageRenderer,
-    chapters: Vec<Option<Chapter>>,
-    viewport: Viewport,
-    scale: f32,
-    style: ReadingStyle,
     theme: Theme,
     /// Where to land once the first layout arrives.
     pending_locator: Option<Locator>,
+    /// Continuous scroll: the exact spot being read (the page view itself
+    /// only knows pages, or spreads).
+    scroll_spot: Option<Locator>,
     pos: Option<Pos>,
     seq: u64,
     cache: Vec<(Pos, PageBuf)>,
@@ -269,10 +348,46 @@ struct Worker {
 }
 
 impl Worker {
+    fn new(
+        book_id: i64,
+        source: Box<dyn PageSource>,
+        library: Option<Library>,
+        theme: Theme,
+        send: Box<dyn Fn(Msg) + Send>,
+    ) -> Self {
+        let pending_locator = library
+            .as_ref()
+            .and_then(|l| l.position(book_id).ok().flatten());
+        Self {
+            book_id,
+            source,
+            library,
+            theme,
+            scroll_spot: pending_locator,
+            pending_locator,
+            pos: None,
+            seq: 0,
+            cache: Vec::new(),
+            send,
+            quiet_until: Instant::now(),
+        }
+    }
+
+    /// Run, and if the worker panics, close the reader with a message
+    /// instead of leaving it stuck on "Opening…" (the panic hook logs it).
+    fn run_guarded(self, rx: Receiver<Cmd>) {
+        let run = std::panic::AssertUnwindSafe(move || self.run(rx));
+        if std::panic::catch_unwind(run).is_err() {
+            let msg =
+                Msg::Failed("Something went wrong showing this book. Please try again.".into());
+            let _ = slint::invoke_from_event_loop(move || deliver(msg));
+        }
+    }
+
     fn run(mut self, rx: Receiver<Cmd>) {
         let mut held: Option<Cmd> = None;
         loop {
-            let busy = self.pos.is_some() && self.chapters.iter().any(Option::is_none);
+            let busy = self.pos.is_some() && self.source.has_background_work();
             let wait = self.quiet_until.saturating_duration_since(Instant::now());
             let cmd = if let Some(cmd) = held.take() {
                 Some(cmd)
@@ -315,7 +430,13 @@ impl Worker {
             }
             match cmd {
                 Some(cmd) => self.handle(cmd),
-                None => self.layout_in_background(),
+                None => {
+                    if let Some(here) = self.pos
+                        && self.source.background_step(here)
+                    {
+                        self.send_frame();
+                    }
+                }
             }
         }
     }
@@ -325,21 +446,20 @@ impl Worker {
             Cmd::Layout {
                 viewport,
                 scale,
-                mut style,
+                style,
             } => {
-                style.language = self.book.language.clone().unwrap_or_else(|| "en".into());
-                let same = viewport == self.viewport && scale == self.scale && style == self.style;
-                if same && self.pos.is_some() {
+                // Where we are, in terms that survive the new layout.
+                let anchor = self
+                    .pos
+                    .and_then(|p| self.source.locator(p))
+                    .or(self.pending_locator);
+                let changed = self.source.configure(viewport, scale, &style);
+                if !changed && self.pos.is_some() {
                     return;
                 }
-                let anchor = self.locator().or(self.pending_locator.take());
-                self.viewport = viewport;
-                self.scale = scale;
-                self.style = style;
-                self.chapters.iter_mut().for_each(|c| *c = None);
+                self.pending_locator = None;
                 self.cache.clear();
-                let target = anchor.unwrap_or(Locator::START);
-                self.pos = Some(self.locate(target));
+                self.pos = Some(self.source.locate(anchor.unwrap_or(Locator::START)));
                 self.send_frame();
             }
             Cmd::Curl {
@@ -350,12 +470,12 @@ impl Worker {
             } => {
                 let Some(pos) = self.pos else { return };
                 let (front, under) = if forward {
-                    match self.next(pos) {
+                    match self.source.next(pos) {
                         Some(next) => (pos, next),
                         None => return,
                     }
                 } else {
-                    match self.prev(pos) {
+                    match self.source.prev(pos) {
                         Some(prev) => (prev, pos),
                         None => return,
                     }
@@ -386,6 +506,7 @@ impl Worker {
             }
             Cmd::Theme(theme) => {
                 self.theme = theme;
+                self.source.set_theme(&theme);
                 self.cache.clear();
                 self.send_frame();
             }
@@ -394,162 +515,99 @@ impl Worker {
                 let Some(mut pos) = self.pos else { return };
                 for _ in 0..delta.unsigned_abs() {
                     let step = if delta > 0 {
-                        self.next(pos)
+                        self.source.next(pos)
                     } else {
-                        self.prev(pos)
+                        self.source.prev(pos)
                     };
                     match step {
                         Some(p) => pos = p,
                         None => break,
                     }
                 }
-                self.pos = Some(pos);
-                self.save_position();
-                self.send_frame();
+                self.go(pos);
             }
             Cmd::Toc(i) => {
-                let Some(entry) = self.book.toc.get(i).cloned() else {
-                    return;
-                };
-                let Some(spine) = self.book.spine_index(&entry.path) else {
-                    return;
-                };
-                let chapter = self.chapter(spine);
-                let offset = entry
-                    .fragment
-                    .as_deref()
-                    .and_then(|f| chapter.anchor(f))
-                    .unwrap_or(0);
-                let page = chapter.page_for_offset(offset);
-                self.pos = Some((spine, page));
-                self.save_position();
-                self.send_frame();
+                if let Some(pos) = self.source.toc_target(i) {
+                    self.go(pos);
+                }
             }
             Cmd::Scrub(fraction) => {
-                let fraction = fraction.clamp(0.0, 1.0);
-                let pos = match self.page_counts() {
-                    Some(counts) => {
-                        let total: usize = counts.iter().sum();
-                        let mut target = ((total.max(1) - 1) as f32 * fraction).round() as usize;
-                        let mut found = (0, 0);
-                        for (c, n) in counts.iter().enumerate() {
-                            if target < *n {
-                                found = (c, target);
-                                break;
-                            }
-                            target -= n;
-                            found = (c, n.saturating_sub(1));
-                        }
-                        found
-                    }
-                    None => {
-                        let n = self.book.spine.len().max(1);
-                        (((n - 1) as f32 * fraction).round() as usize, 0)
-                    }
-                };
-                self.chapter(pos.0);
+                let pos = self.source.scrub(fraction.clamp(0.0, 1.0));
+                self.go(pos);
+            }
+            Cmd::GoTo(loc) => {
+                let pos = self.source.locate(loc);
+                self.go(pos);
+            }
+            Cmd::SetPos(loc) => {
+                // Saved as is: the page view would snap it to a spread.
+                let pos = self.source.locate(loc);
                 self.pos = Some(pos);
-                self.save_position();
+                let progress = f64::from(self.source.progress(pos));
+                if let Some(lib) = &self.library
+                    && let Err(err) = lib.save_position(self.book_id, &loc, progress)
+                {
+                    tracing::warn!(%err, "could not save reading position");
+                }
+                self.scroll_spot = Some(loc);
+                self.send_labels();
+            }
+            Cmd::ScrollLayout { width_px, token } => {
+                let Some(heights) = self.source.scroll_layout(width_px) else {
+                    return;
+                };
+                // The exact spot, if it's still on the page shown (pages may
+                // have been turned since), else that page.
+                let spot = self
+                    .scroll_spot
+                    .filter(|&l| self.pos.is_none() || Some(self.source.locate(l)) == self.pos);
+                let at = match spot.or_else(|| self.pos.and_then(|p| self.source.locator(p))) {
+                    Some(Locator::Pdf { page, y }) => (page, f32::from(y) / 1000.0),
+                    _ => (0, 0.0),
+                };
+                (self.send)(Msg::ScrollLayout { token, heights, at });
+            }
+            Cmd::ScrollRender {
+                pages,
+                width_px,
+                token,
+            } => {
+                for (page, height) in pages {
+                    if let Some(image) = self.source.render_scroll(page, width_px, height) {
+                        (self.send)(Msg::ScrollPage { token, page, image });
+                    }
+                }
+            }
+            Cmd::Zoom { zoom, spread } => {
+                let anchor = self
+                    .pos
+                    .and_then(|p| self.source.locator(p))
+                    .or(self.pending_locator);
+                if !self.source.set_zoom(zoom, spread) {
+                    return;
+                }
+                if self.pos.is_none() {
+                    return; // the first layout will place us
+                }
+                self.cache.clear();
+                self.pos = Some(self.source.locate(anchor.unwrap_or(Locator::START)));
                 self.send_frame();
             }
         }
     }
 
-    /// Lay out the not-yet-laid-out chapter closest to the reader.
-    fn layout_in_background(&mut self) {
-        let here = self.pos.map_or(0, |p| p.0);
-        let next = (0..self.chapters.len())
-            .filter(|&i| self.chapters[i].is_none())
-            .min_by_key(|&i| i.abs_diff(here));
-        if let Some(i) = next {
-            self.chapter(i);
-            if self.chapters.iter().all(Option::is_some) {
-                // Page totals are known now: refresh the labels.
-                self.send_frame();
-            }
-        }
-    }
-
-    fn chapter(&mut self, i: usize) -> &Chapter {
-        if self.chapters[i].is_none() {
-            let path = self.book.spine[i].path.clone();
-            let html = self.book.read_string(&path).unwrap_or_default();
-            let started = std::time::Instant::now();
-            let chapter = self.engine.layout_chapter(
-                &html,
-                &path,
-                &EpubResources(&self.book),
-                &self.style,
-                self.viewport,
-            );
-            tracing::debug!(chapter = i, pages = chapter.pages.len(), elapsed = ?started.elapsed(), "laid out");
-            self.chapters[i] = Some(chapter);
-        }
-        self.chapters[i].as_ref().expect("just laid out")
-    }
-
-    fn locate(&mut self, loc: Locator) -> Pos {
-        let Locator::Epub { spine, offset } = loc;
-        let spine = spine.min(self.book.spine.len().saturating_sub(1));
-        let page = self.chapter(spine).page_for_offset(offset);
-        (spine, page)
-    }
-
-    fn locator(&self) -> Option<Locator> {
-        let (c, p) = self.pos?;
-        let chapter = self.chapters.get(c)?.as_ref()?;
-        Some(Locator::Epub {
-            spine: c,
-            offset: chapter.pages.get(p).map_or(0, |pg| pg.start),
-        })
-    }
-
-    fn next(&mut self, (c, p): Pos) -> Option<Pos> {
-        if p + 1 < self.chapter(c).pages.len() {
-            return Some((c, p + 1));
-        }
-        (c + 1 < self.book.spine.len()).then_some((c + 1, 0))
-    }
-
-    fn prev(&mut self, (c, p): Pos) -> Option<Pos> {
-        if p > 0 {
-            return Some((c, p - 1));
-        }
-        if c == 0 {
-            return None;
-        }
-        let last = self.chapter(c - 1).pages.len().saturating_sub(1);
-        Some((c - 1, last))
-    }
-
-    fn page_counts(&self) -> Option<Vec<usize>> {
-        self.chapters
-            .iter()
-            .map(|c| c.as_ref().map(|c| c.pages.len()))
-            .collect()
-    }
-
-    fn progress(&self, (c, p): Pos) -> f32 {
-        match self.page_counts() {
-            Some(counts) => {
-                let total: usize = counts.iter().sum();
-                let before: usize = counts[..c].iter().sum();
-                (before + p) as f32 / (total.max(2) - 1) as f32
-            }
-            None => {
-                let pages = self.chapters[c]
-                    .as_ref()
-                    .map_or(1, |ch| ch.pages.len().max(1));
-                (c as f32 + p as f32 / pages as f32) / self.book.spine.len().max(1) as f32
-            }
-        }
+    fn go(&mut self, pos: Pos) {
+        self.pos = Some(pos);
+        self.save_position();
+        self.send_frame();
     }
 
     fn save_position(&mut self) {
-        let (Some(loc), Some(pos)) = (self.locator(), self.pos) else {
+        let Some(pos) = self.pos else { return };
+        let Some(loc) = self.source.locator(pos) else {
             return;
         };
-        let progress = self.progress(pos) as f64;
+        let progress = self.source.progress(pos) as f64;
         if let Some(lib) = &self.library
             && let Err(err) = lib.save_position(self.book_id, &loc, progress)
         {
@@ -561,16 +619,7 @@ impl Worker {
         if let Some((_, buf)) = self.cache.iter().find(|(p, _)| *p == pos) {
             return buf.clone();
         }
-        let book = &self.book;
-        let chapter = self.chapters[pos.0]
-            .as_ref()
-            .expect("laid out before render");
-        let page: RenderedPage =
-            self.renderer
-                .render(chapter, pos.1, self.scale, &self.theme, &|p| {
-                    book.read(p).ok()
-                });
-        let buf = PageBuf::clone_from_slice(&page.rgba, page.width, page.height);
+        let buf = self.source.render(pos);
         self.cache.push((pos, buf.clone()));
         if self.cache.len() > 8 {
             self.cache.remove(0);
@@ -578,67 +627,59 @@ impl Worker {
         buf
     }
 
-    /// Index of the TOC entry the page at `pos` belongs to.
-    fn toc_current(&self, (c, p): Pos) -> Option<usize> {
-        let chapter = self.chapters[c].as_ref()?;
-        let page_end = chapter.pages.get(p + 1).map_or(usize::MAX, |pg| pg.start);
-        let mut current = None;
-        for (i, entry) in self.book.toc.iter().enumerate() {
-            let Some(spine) = self.book.spine_index(&entry.path) else {
-                continue;
-            };
-            let offset = match (&entry.fragment, &self.chapters[spine]) {
-                (Some(f), Some(ch)) => ch.anchor(f).unwrap_or(0),
-                _ => 0,
-            };
-            if (spine, offset) < (c, page_end) {
-                current = Some(i);
-            }
-        }
-        current
+    /// A frame without page images: labels and progress only (scroll mode).
+    fn send_labels(&mut self) {
+        let Some(pos) = self.pos else { return };
+        let labels = self.source.labels(pos);
+        let pdf_page = match self.source.locator(pos) {
+            Some(Locator::Pdf { page, .. }) => Some(page),
+            _ => None,
+        };
+        let frame = Frame {
+            seq: self.seq,
+            pages: [None, None, None],
+            page_size: self.source.page_size(),
+            has_prev: false,
+            has_next: false,
+            chapter_title: labels.chapter_title,
+            page_label: labels.page_label,
+            page_hint: labels.page_hint,
+            progress: self.source.progress(pos),
+            toc_current: labels.toc_current,
+            zoom: 1.0,
+            pdf_page,
+        };
+        (self.send)(Msg::Frame(Box::new(frame)));
     }
 
     fn send_frame(&mut self) {
         let Some(pos) = self.pos else { return };
-        let prev = self.prev(pos);
-        let next = self.next(pos);
+        let prev = self.source.prev(pos);
+        let next = self.source.next(pos);
         let pages = [
             prev.map(|p| self.render(p)),
             Some(self.render(pos)),
             next.map(|p| self.render(p)),
         ];
-        let pages_in_chapter = self.chapters[pos.0].as_ref().map_or(1, |c| c.pages.len());
-        let left = pages_in_chapter.saturating_sub(pos.1 + 1);
-        let page_hint = match left {
-            0 => "Last page in chapter".to_string(),
-            1 => "1 page left in chapter".to_string(),
-            n => format!("{n} pages left in chapter"),
+        let labels = self.source.labels(pos);
+        let zoom = self.source.zoom(pos);
+        let pdf_page = match self.source.locator(pos) {
+            Some(Locator::Pdf { page, .. }) => Some(page),
+            _ => None,
         };
-        let page_label = match self.page_counts() {
-            Some(counts) => {
-                let total: usize = counts.iter().sum();
-                let global = counts[..pos.0].iter().sum::<usize>() + pos.1 + 1;
-                format!("Page {global} of {total}")
-            }
-            None => String::new(),
-        };
-        let toc_current = self.toc_current(pos);
-        let chapter_title = toc_current
-            .and_then(|i| self.book.toc.get(i))
-            .map(|e| e.title.clone())
-            .or_else(|| self.book.title.clone())
-            .unwrap_or_default();
         let frame = Frame {
+            zoom,
+            pdf_page,
             seq: self.seq,
             pages,
-            page_size: (self.viewport.width, self.viewport.height),
+            page_size: self.source.page_size(),
             has_prev: prev.is_some(),
             has_next: next.is_some(),
-            chapter_title,
-            page_label,
-            page_hint,
-            progress: self.progress(pos),
-            toc_current,
+            chapter_title: labels.chapter_title,
+            page_label: labels.page_label,
+            page_hint: labels.page_hint,
+            progress: self.source.progress(pos),
+            toc_current: labels.toc_current,
         };
         (self.send)(Msg::Frame(Box::new(frame)));
     }
@@ -703,6 +744,20 @@ impl CurlTurn {
 
 pub struct Reader {
     weak: Weak<AppWindow>,
+    /// The open book, to reopen it in another view.
+    book: Option<Book>,
+    /// Shown as printed pages (PDF page view): pages use the whole window.
+    fixed: bool,
+    /// Page view zoom in effect, from the last frame.
+    zoom: f32,
+    /// Page thumbnails of the open PDF, filled in the background on demand.
+    thumbs: Rc<VecModel<ThumbItem>>,
+    /// Stops the thumbnail thread of the previous book.
+    thumbs_cancel: Option<Arc<AtomicBool>>,
+    /// Continuous scroll, when on.
+    scroll: Option<Scroll>,
+    scroll_pages: Rc<VecModel<ScrollPage>>,
+    scroll_token: u64,
     paths: AppPaths,
     prefs: ReaderPrefs,
     session: Option<Session>,
@@ -728,8 +783,18 @@ pub type Shared = Rc<RefCell<Reader>>;
 pub fn install(ui: &AppWindow, paths: &AppPaths) -> Shared {
     let prefs = Settings::load(&paths.settings_file()).reader;
     let toc = Rc::new(VecModel::<TocItem>::default());
+    let thumbs = Rc::new(VecModel::<ThumbItem>::default());
+    let scroll_pages = Rc::new(VecModel::<ScrollPage>::default());
     let reader = Rc::new(RefCell::new(Reader {
         weak: ui.as_weak(),
+        book: None,
+        fixed: false,
+        zoom: 1.0,
+        thumbs: thumbs.clone(),
+        thumbs_cancel: None,
+        scroll: None,
+        scroll_pages: scroll_pages.clone(),
+        scroll_token: 0,
         paths: paths.clone(),
         prefs,
         session: None,
@@ -751,6 +816,8 @@ pub fn install(ui: &AppWindow, paths: &AppPaths) -> Shared {
 
     let state = ui.global::<ReaderState>();
     state.set_toc(ModelRc::from(toc));
+    state.set_thumbs(ModelRc::from(thumbs));
+    state.set_scroll_pages(ModelRc::from(scroll_pages));
     state.set_swatches(ModelRc::new(VecModel::from(
         ReaderTheme::ALL
             .iter()
@@ -828,8 +895,121 @@ pub fn install(ui: &AppWindow, paths: &AppPaths) -> Shared {
     state.on_curl_release(move || Reader::curl_release(&r));
 
     let r = reader.clone();
+    state.on_set_scroll(move |on| Reader::set_scroll(&r, on));
+    let r = reader.clone();
+    state.on_scroll_moved(move |top, height| r.borrow_mut().scroll_moved(top, height));
+    let r = reader.clone();
+    state.on_thumbs_wanted(move || r.borrow_mut().start_thumbs());
+    let r = reader.clone();
+    state.on_thumb_selected(move |i| {
+        r.borrow().send(Cmd::GoTo(Locator::Pdf {
+            page: i.max(0) as usize,
+            y: 0,
+        }));
+    });
+    let r = reader.clone();
+    state.on_zoom(move |step| Reader::zoom_step(&r, step));
+    let r = reader.clone();
+    state.on_set_pdf_view(move |i| Reader::set_pdf_view(&r, i == 1));
+    let r = reader.clone();
+    state.on_set_spread(move |on| r.borrow_mut().update_prefs(|p| p.pdf_spread = on));
+
+    let r = reader.clone();
     ui.on_window_resized(move || r.borrow().schedule_relayout());
     reader
+}
+
+/// Continuous scroll: the line (fraction down the window) whose page is
+/// the one being read.
+const SCROLL_PROBE: f32 = 0.3;
+
+/// Space between pages in continuous scroll, logical px.
+const SCROLL_GAP: f32 = 18.0;
+
+/// Continuous scroll state: the list's geometry (logical px) and which
+/// pages have images.
+struct Scroll {
+    width_px: u32,
+    scale: f32,
+    tops: Vec<f32>,
+    heights: Vec<f32>,
+    loaded: std::collections::HashSet<usize>,
+    pending: std::collections::HashSet<usize>,
+    /// The page being read.
+    page: usize,
+}
+
+/// Thumbnail size in logical px (the card is a little smaller).
+const THUMB_W: f32 = 118.0;
+const THUMB_H: f32 = 178.0;
+
+/// Thumbnail thread: page count first, then pages nearest `start` first.
+fn render_thumbs(file: &std::path::Path, start: usize, scale: f32, cancel: Arc<AtomicBool>) {
+    let doc = match PdfDocument::open(file) {
+        Ok(doc) => doc,
+        Err(err) => {
+            tracing::warn!(%err, "thumbnails: could not open the PDF");
+            return;
+        }
+    };
+    let count = doc.page_count();
+    let flag = cancel.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        with_reader(|me| {
+            if !flag.load(Ordering::Relaxed) {
+                me.thumbs.set_vec(
+                    (0..count)
+                        .map(|i| ThumbItem {
+                            image: Image::default(),
+                            label: (i + 1).to_string().into(),
+                        })
+                        .collect::<Vec<_>>(),
+                );
+            }
+        });
+    });
+    let start = start.min(count.saturating_sub(1));
+    // start, start+1, start-1, start+2, …
+    let order = (0..count * 2)
+        .map(|k| {
+            if k % 2 == 0 {
+                start as i64 + (k / 2) as i64
+            } else {
+                start as i64 - (k / 2 + 1) as i64
+            }
+        })
+        .filter(|&p| p >= 0 && (p as usize) < count)
+        .map(|p| p as usize);
+    let (w, h) = ((THUMB_W * scale) as u32, (THUMB_H * scale) as u32);
+    for page in order {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        let Ok(img) = doc.render_to_fit(page, w, h) else {
+            continue;
+        };
+        let buf = PageBuf::clone_from_slice(&img.rgba, img.width, img.height);
+        let flag = cancel.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            with_reader(|me| {
+                if !flag.load(Ordering::Relaxed)
+                    && let Some(mut item) = me.thumbs.row_data(page)
+                {
+                    item.image = Image::from_rgba8(buf);
+                    me.thumbs.set_row_data(page, item);
+                }
+            });
+        });
+    }
+}
+
+/// Run `f` on the reader, on the UI thread.
+fn with_reader(f: impl FnOnce(&mut Reader)) {
+    READER.with(|r| {
+        if let Some(reader) = r.borrow().as_ref() {
+            f(&mut reader.borrow_mut());
+        }
+    });
 }
 
 /// Deliver a worker message on the UI thread.
@@ -841,15 +1021,64 @@ fn deliver(msg: Msg) {
     });
 }
 
+/// The source, its title, contents, and whether it shows printed pages.
+type Opened = (Box<dyn PageSource>, String, Vec<(String, usize)>, bool);
+
+fn open_epub(file: &std::path::Path, theme: Theme) -> Result<Opened, String> {
+    let book = EpubBook::open(file).map_err(|err| format!("Couldn't open this book: {err}"))?;
+    if book.spine.is_empty() {
+        return Err("This book has no pages".into());
+    }
+    let title = book.title.clone().unwrap_or_default();
+    let toc = book
+        .toc
+        .iter()
+        .map(|e| (e.title.clone(), e.depth))
+        .collect();
+    Ok((Box::new(EpubSource::new(book, theme)), title, toc, false))
+}
+
+/// Reflowed text unless `original` (or the PDF has no text to reflow).
+fn open_pdf(
+    file: &std::path::Path,
+    fallback_title: &str,
+    theme: Theme,
+    original: bool,
+    cache_dir: &std::path::Path,
+) -> Result<Opened, String> {
+    let doc = PdfDocument::open(file).map_err(|err| format!("Couldn't open this PDF: {err}"))?;
+    let doc = if original {
+        doc
+    } else {
+        let title = doc
+            .info()
+            .title
+            .unwrap_or_else(|| fallback_title.to_string());
+        match reflow::open(doc, file, cache_dir, &title, theme) {
+            Ok(source) => {
+                let toc = source.toc();
+                let title = source.title().unwrap_or(title);
+                return Ok((Box::new(source), title, toc, false));
+            }
+            Err(doc) => doc,
+        }
+    };
+    let source = PdfSource::new(doc, fallback_title, theme);
+    let title = source.title().to_string();
+    let toc = source.toc();
+    Ok((Box::new(source), title, toc, true))
+}
+
 impl Reader {
     /// Open a book in the reader.
     pub fn open(this: &Shared, book: &Book) {
         let mut me = this.borrow_mut();
         let Some(ui) = me.weak.upgrade() else { return };
-        if book.format != Format::Epub {
-            ui.invoke_show_toast("PDF reading arrives in the next update".into());
-            return;
-        }
+        me.book = Some(book.clone());
+        me.stop_thumbs();
+        me.end_scroll();
+        me.fixed = book.format == Format::Pdf && me.prefs.pdf_original;
+        me.zoom = 1.0;
         me.session = None; // the old worker stops when its channel closes
         me.reset_curl();
         me.seq_sent = 0;
@@ -860,6 +1089,8 @@ impl Reader {
 
         let state = ui.global::<ReaderState>();
         state.set_book_title(book.title.clone().into());
+        state.set_is_pdf(me.fixed);
+        state.set_pdf_book(book.format == Format::Pdf);
         state.set_loading(true);
         state.set_shift(0.0);
         state.set_animate(false);
@@ -882,59 +1113,30 @@ impl Reader {
         let send: Box<dyn Fn(Msg) + Send> = Box::new(|msg| {
             let _ = slint::invoke_from_event_loop(move || deliver(msg));
         });
+        let format = book.format;
+        let fallback_title = book.title.clone();
+        let original = me.prefs.pdf_original;
+        let cache_dir = me.paths.root().join("reflow");
         let spawned = std::thread::Builder::new()
             .name("reader".into())
             .spawn(move || {
-                let book = match EpubBook::open(&file) {
-                    Ok(b) => b,
-                    Err(err) => {
-                        tracing::error!(%err, ?file, "could not open book");
-                        send(Msg::Failed(format!("Couldn't open this book: {err}")));
+                let opened = match format {
+                    Format::Epub => open_epub(&file, theme),
+                    Format::Pdf => open_pdf(&file, &fallback_title, theme, original, &cache_dir),
+                };
+                let (source, title, toc, fixed) = match opened {
+                    Ok(opened) => opened,
+                    Err(text) => {
+                        tracing::error!(?file, %text, "could not open book");
+                        send(Msg::Failed(text));
                         return;
                     }
                 };
-                if book.spine.is_empty() {
-                    send(Msg::Failed("This book has no pages".into()));
-                    return;
-                }
                 let library = Library::open(&paths)
                     .map_err(|err| tracing::warn!(%err, "reader: no library"))
                     .ok();
-                let pending_locator = library
-                    .as_ref()
-                    .and_then(|l| l.position(book_id).ok().flatten());
-                let toc = book
-                    .toc
-                    .iter()
-                    .map(|e| (e.title.clone(), e.depth))
-                    .collect();
-                send(Msg::Opened {
-                    title: book.title.clone().unwrap_or_default(),
-                    toc,
-                });
-                let chapters = (0..book.spine.len()).map(|_| None).collect();
-                Worker {
-                    book_id,
-                    book,
-                    library,
-                    engine: LayoutEngine::new(),
-                    renderer: PageRenderer::new(),
-                    chapters,
-                    viewport: Viewport {
-                        width: 0.0,
-                        height: 0.0,
-                    },
-                    scale: 0.0,
-                    style: ReadingStyle::default(),
-                    theme,
-                    pending_locator,
-                    pos: None,
-                    seq: 0,
-                    cache: Vec::new(),
-                    send,
-                    quiet_until: Instant::now(),
-                }
-                .run(rx);
+                send(Msg::Opened { title, toc, fixed });
+                Worker::new(book_id, source, library, theme, send).run_guarded(rx);
             });
         if let Err(err) = spawned {
             tracing::error!(%err, "could not start reader thread");
@@ -945,7 +1147,14 @@ impl Reader {
             scale,
             style,
         });
+        let _ = tx.send(Cmd::Zoom {
+            zoom: me.prefs.pdf_zoom,
+            spread: me.prefs.pdf_spread,
+        });
         me.session = Some(Session { tx });
+        if me.fixed && me.prefs.pdf_scroll {
+            me.start_scroll();
+        }
     }
 
     fn send(&self, cmd: Cmd) {
@@ -968,6 +1177,18 @@ impl Reader {
         // Work in whole device pixels so pages map 1:1 onto the screen.
         let scale = ui.window().scale_factor();
         let size = ui.window().size();
+        if self.fixed {
+            // Printed pages: the whole window; the source sets its margins.
+            let px_w = (size.width as f32).floor().max(100.0);
+            let px_h = (size.height as f32).floor().max(100.0);
+            return (
+                Viewport {
+                    width: px_w / scale,
+                    height: px_h / scale,
+                },
+                scale,
+            );
+        }
         let max_w = (MEASURE_EMS * self.prefs.font_size + 2.0 * self.prefs.margins) * scale;
         let min_px = (300.0 * scale).ceil();
         let px_w = (size.width as f32).min(max_w).floor().max(min_px);
@@ -986,7 +1207,16 @@ impl Reader {
         let Some(ui) = me.weak.upgrade() else { return };
         let state = ui.global::<ReaderState>();
         match msg {
-            Msg::Opened { title, toc } => {
+            Msg::Opened { title, toc, fixed } => {
+                if fixed != me.fixed {
+                    // Asked for reflow, but the PDF has no text to reflow.
+                    me.fixed = fixed;
+                    state.set_is_pdf(fixed);
+                    me.relayout();
+                    if fixed && me.prefs.pdf_scroll {
+                        me.start_scroll();
+                    }
+                }
                 if !title.is_empty() {
                     state.set_book_title(title.into());
                 }
@@ -1019,6 +1249,24 @@ impl Reader {
                 // A drag moved on while frames were capped: catch up.
                 if curl.anim.is_none() && curl.awaiting.is_none() && curl.sent != curl.touch {
                     me.send_curl(false);
+                }
+            }
+            Msg::ScrollLayout { token, heights, at } => {
+                if token == me.scroll_token {
+                    me.scroll_laid_out(&ui, heights, at);
+                }
+            }
+            Msg::ScrollPage { token, page, image } => {
+                if token != me.scroll_token {
+                    return;
+                }
+                if let Some(scroll) = me.scroll.as_mut() {
+                    scroll.pending.remove(&page);
+                    scroll.loaded.insert(page);
+                }
+                if let Some(mut row) = me.scroll_pages.row_data(page) {
+                    row.image = Image::from_rgba8(image);
+                    me.scroll_pages.set_row_data(page, row);
                 }
             }
             Msg::Frame(frame) => {
@@ -1054,6 +1302,15 @@ impl Reader {
         state.set_page_label(frame.page_label.into());
         state.set_page_hint(frame.page_hint.into());
         state.set_progress(frame.progress);
+        self.zoom = frame.zoom;
+        if let Some(page) = frame.pdf_page {
+            state.set_current_page(page as i32);
+        }
+        state.set_zoom_label(if frame.zoom <= 1.001 {
+            "Fit".into()
+        } else {
+            format!("{}%", (frame.zoom * 100.0).round()).into()
+        });
         state.set_loading(false);
         for i in 0..self.toc.row_count() {
             if let Some(mut item) = self.toc.row_data(i) {
@@ -1073,6 +1330,7 @@ impl Reader {
     }
 
     fn turn(this: &Shared, delta: i32) {
+        tracing::debug!(delta, "turn requested");
         if this.borrow().prefs.page_turn == PageTurn::Curl {
             Reader::curl_turn(this, delta);
             return;
@@ -1156,6 +1414,7 @@ impl Reader {
             .curl
             .as_ref()
             .map(|c| (c.anim.as_ref().map(|a| a.commit), c.awaiting));
+        tracing::debug!(?pending, "curl turn");
         match pending {
             Some((Some(commit), _)) => me.finish_curl(&state, commit),
             Some((None, None)) => return, // being dragged
@@ -1386,6 +1645,8 @@ impl Reader {
 
     fn close(&mut self) {
         self.session = None;
+        self.stop_thumbs();
+        self.end_scroll();
         self.reset_curl();
         self.hide_timer.stop();
         if let Some(ui) = self.weak.upgrade() {
@@ -1421,6 +1682,179 @@ impl Reader {
             scale,
             style: reading_style(&self.prefs),
         });
+        if self.scroll.is_some() {
+            // A new width: lay the list out again (borrow rules: next tick).
+            let _ = slint::invoke_from_event_loop(|| with_reader(Reader::start_scroll));
+        }
+    }
+
+    /// Switch the page view between page turns and continuous scroll.
+    fn set_scroll(this: &Shared, on: bool) {
+        let mut me = this.borrow_mut();
+        me.update_prefs(|p| p.pdf_scroll = on);
+        if on && me.fixed {
+            me.start_scroll();
+        } else {
+            me.end_scroll();
+            me.relayout();
+        }
+    }
+
+    /// Ask the worker for page heights at the list's width.
+    fn start_scroll(&mut self) {
+        let Some(ui) = self.weak.upgrade() else {
+            return;
+        };
+        let scale = ui.window().scale_factor();
+        let win_w = ui.window().size().width as f32;
+        // A comfortable reading width at "fit", widened by zoom.
+        let base = (win_w * 0.92).min(860.0 * scale);
+        let width_px = (base * self.prefs.pdf_zoom)
+            .min(win_w - 2.0 * 16.0 * scale)
+            .max(200.0);
+        self.zoom = width_px / base;
+        self.scroll_token += 1;
+        let width_px = width_px.round() as u32;
+        self.scroll = Some(Scroll {
+            width_px,
+            scale,
+            tops: Vec::new(),
+            heights: Vec::new(),
+            loaded: Default::default(),
+            pending: Default::default(),
+            page: usize::MAX,
+        });
+        let state = ui.global::<ReaderState>();
+        state.set_scroll_mode(true);
+        state.set_zoom_label(if self.zoom <= 1.001 {
+            "Fit".into()
+        } else {
+            format!("{}%", (self.zoom * 100.0).round()).into()
+        });
+        self.send(Cmd::ScrollLayout {
+            width_px,
+            token: self.scroll_token,
+        });
+    }
+
+    fn end_scroll(&mut self) {
+        self.scroll = None;
+        self.scroll_token += 1;
+        self.scroll_pages.set_vec(Vec::new());
+        if let Some(ui) = self.weak.upgrade() {
+            ui.global::<ReaderState>().set_scroll_mode(false);
+        }
+    }
+
+    fn scroll_laid_out(&mut self, ui: &AppWindow, heights: Vec<u32>, at: (usize, f32)) {
+        let Some(scroll) = self.scroll.as_mut() else {
+            return;
+        };
+        let gap = (SCROLL_GAP * scroll.scale).round();
+        let mut y = gap;
+        scroll.tops = heights
+            .iter()
+            .map(|&h| {
+                let top = y;
+                y += h as f32 + gap;
+                top / scroll.scale
+            })
+            .collect();
+        scroll.heights = heights.iter().map(|&h| h as f32 / scroll.scale).collect();
+        let rows: Vec<ScrollPage> = scroll
+            .tops
+            .iter()
+            .zip(&scroll.heights)
+            .map(|(&top, &h)| ScrollPage {
+                image: Image::default(),
+                y: top,
+                height: h,
+            })
+            .collect();
+        let total = y / scroll.scale;
+        let state = ui.global::<ReaderState>();
+        state.set_scroll_page_width(scroll.width_px as f32 / scroll.scale);
+        state.set_scroll_height(total);
+        self.scroll_pages.set_vec(rows);
+        // Put the saved spot back where it was read from: the probe line
+        // [`Reader::scroll_moved`] uses (the page top, at the start of one).
+        let height = ui.window().size().height as f32 / scroll.scale;
+        let (page, frac) = at;
+        let target = scroll.tops.get(page).map_or(0.0, |&t| {
+            if frac <= 0.0 {
+                t - SCROLL_GAP
+            } else {
+                t + frac * scroll.heights[page] - height * SCROLL_PROBE
+            }
+        });
+        state.set_loading(false);
+        ui.invoke_reader_scroll_to(target.max(0.0));
+        self.scroll_moved(target.max(0.0), height);
+    }
+
+    /// The list scrolled: draw what's (nearly) in view, let go of what's
+    /// far away, and remember the page being read.
+    fn scroll_moved(&mut self, top: f32, height: f32) {
+        let token = self.scroll_token;
+        let Some(scroll) = self.scroll.as_mut() else {
+            return;
+        };
+        if scroll.tops.is_empty() {
+            return;
+        }
+        let visible = |from: f32, to: f32| {
+            let first = scroll
+                .tops
+                .partition_point(|&t| t <= from)
+                .saturating_sub(1);
+            let last = scroll.tops.partition_point(|&t| t < to);
+            first..last.max(first + 1).min(scroll.tops.len())
+        };
+        let want = visible(top - height * 0.5, top + height * 1.5);
+        let keep = visible(top - height * 4.0, top + height * 5.0);
+        let mut pages = Vec::new();
+        for page in want {
+            if !scroll.loaded.contains(&page) && scroll.pending.insert(page) {
+                let h = (scroll.heights[page] * scroll.scale).round() as u32;
+                pages.push((page, h));
+            }
+        }
+        let far: Vec<usize> = scroll
+            .loaded
+            .iter()
+            .copied()
+            .filter(|p| !keep.contains(p))
+            .collect();
+        for page in far {
+            scroll.loaded.remove(&page);
+            if let Some(mut row) = self.scroll_pages.row_data(page) {
+                row.image = Image::default();
+                self.scroll_pages.set_row_data(page, row);
+            }
+        }
+        // The page under the top third of the window is the one being read.
+        let probe = top + height * SCROLL_PROBE;
+        let page = scroll
+            .tops
+            .partition_point(|&t| t <= probe)
+            .saturating_sub(1);
+        let into = ((probe - scroll.tops[page]) / scroll.heights[page].max(1.0)).clamp(0.0, 1.0);
+        let changed = page != scroll.page;
+        scroll.page = page;
+        let width_px = scroll.width_px;
+        if !pages.is_empty() {
+            self.send(Cmd::ScrollRender {
+                pages,
+                width_px,
+                token,
+            });
+        }
+        if changed {
+            self.send(Cmd::SetPos(Locator::Pdf {
+                page,
+                y: (into * 1000.0) as u16,
+            }));
+        }
     }
 
     fn update_prefs(&mut self, change: impl FnOnce(&mut ReaderPrefs)) {
@@ -1439,13 +1873,104 @@ impl Reader {
         if self.prefs.theme != before.theme {
             self.send(Cmd::Theme(render_theme(self.prefs.theme)));
         }
+        let view_changed = self.prefs.pdf_original != before.pdf_original;
+        let zoom_changed =
+            self.prefs.pdf_zoom != before.pdf_zoom || self.prefs.pdf_spread != before.pdf_spread;
+        if view_changed {
+            return; // the caller reopens the book
+        }
+        if zoom_changed {
+            self.send(Cmd::Zoom {
+                zoom: self.prefs.pdf_zoom,
+                spread: self.prefs.pdf_spread,
+            });
+        }
+        // Text settings: everything but what's handled above.
         let layout_changed = ReaderPrefs {
             theme: before.theme,
             page_turn: before.page_turn,
+            pdf_zoom: before.pdf_zoom,
+            pdf_spread: before.pdf_spread,
             ..self.prefs.clone()
         } != before;
         if layout_changed {
             self.relayout();
+        }
+    }
+
+    fn stop_thumbs(&mut self) {
+        if let Some(cancel) = self.thumbs_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.thumbs.set_vec(Vec::new());
+    }
+
+    /// Render the open PDF's page thumbnails in the background, starting
+    /// from the page being read. Once per book.
+    fn start_thumbs(&mut self) {
+        let Some(book) = self.book.clone().filter(|b| b.format == Format::Pdf) else {
+            return;
+        };
+        if self.thumbs_cancel.is_some() {
+            return;
+        }
+        let Some(ui) = self.weak.upgrade() else {
+            return;
+        };
+        let start = ui.global::<ReaderState>().get_current_page().max(0) as usize;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.thumbs_cancel = Some(cancel.clone());
+        let file = book.file_path.clone();
+        let scale = ui.window().scale_factor();
+        let spawned = std::thread::Builder::new()
+            .name("thumbs".into())
+            .spawn(move || render_thumbs(&file, start, scale, cancel));
+        if let Err(err) = spawned {
+            tracing::warn!(%err, "could not start the thumbnail thread");
+        }
+    }
+
+    /// Zoom in (+1), out (-1) or back to fit (0).
+    /// In continuous scroll, zoom widens the list. Page view zooms the page;
+    /// text views change the type size.
+    fn zoom_step(this: &Shared, step: i32) {
+        let mut me = this.borrow_mut();
+        if !me.fixed {
+            me.update_prefs(|p| {
+                let i = if step == 0 {
+                    nearest(&SIZES, ReaderPrefs::default().font_size) as i32
+                } else {
+                    (nearest(&SIZES, p.font_size) as i32 + step).clamp(0, SIZES.len() as i32 - 1)
+                };
+                p.font_size = SIZES[i as usize];
+            });
+            return;
+        }
+        let current = me.zoom;
+        let target = match step {
+            0 => Some(1.0),
+            s if s > 0 => ZOOMS.iter().copied().find(|&z| z > current + 0.01),
+            _ => ZOOMS.iter().rev().copied().find(|&z| z < current - 0.01),
+        }
+        .unwrap_or(current);
+        me.update_prefs(|p| p.pdf_zoom = target);
+        if me.scroll.is_some() {
+            me.start_scroll();
+        }
+    }
+
+    /// Switch a PDF between reflowed text (0) and printed pages (1).
+    fn set_pdf_view(this: &Shared, original: bool) {
+        let book = {
+            let mut me = this.borrow_mut();
+            if me.prefs.pdf_original == original {
+                return;
+            }
+            me.update_prefs(|p| p.pdf_original = original);
+            me.book.clone()
+        };
+        if let Some(book) = book {
+            Reader::open(this, &book);
         }
     }
 
@@ -1467,6 +1992,8 @@ impl Reader {
         state.set_spacing_index(nearest(&SPACINGS, p.line_spacing) as i32);
         state.set_margin_index(nearest(&MARGINS, p.margins) as i32);
         state.set_justify(p.justify);
+        state.set_pdf_view(i32::from(p.pdf_original));
+        state.set_spread(p.pdf_spread);
         state.set_turn_index(match p.page_turn {
             PageTurn::Slide => 0,
             PageTurn::Curl => 1,

@@ -3,6 +3,7 @@
 
 mod library_ui;
 mod logging;
+mod pdfium;
 mod reader;
 
 use std::cell::RefCell;
@@ -23,6 +24,8 @@ fn main() -> anyhow::Result<()> {
     let _log_guard = logging::init(&paths.logs())?;
     tracing::info!(version = env!("CARGO_PKG_VERSION"), root = ?paths.root(), "starting Livre");
 
+    // Before the library starts: imports render PDF covers with it.
+    pdfium::load(paths.root());
     let settings = Settings::load(&paths.settings_file());
 
     let ui = AppWindow::new().context("creating main window")?;
@@ -44,10 +47,11 @@ fn main() -> anyhow::Result<()> {
     let _library = library_ui::install(&ui, &paths, reader).context("opening the library")?;
     install_drag_and_drop(&ui, &paths);
 
-    // Files passed on the command line (or via "Open with") are imported.
+    // Files passed on the command line (or via "Open with") are imported;
+    // a single book opens straight away.
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     if !args.is_empty() {
-        library_ui::import_in_background(ui.as_weak(), paths.clone(), args);
+        library_ui::import_in_background(ui.as_weak(), paths.clone(), args, true);
     }
 
     ui.show().context("showing main window")?;
@@ -149,7 +153,7 @@ fn install_drag_and_drop(ui: &AppWindow, paths: &AppPaths) {
                     move || {
                         let files = std::mem::take(&mut *pending.borrow_mut());
                         tracing::info!(count = files.len(), "files dropped");
-                        library_ui::import_in_background(weak.clone(), paths.clone(), files);
+                        library_ui::import_in_background(weak.clone(), paths.clone(), files, false);
                     },
                 );
             }

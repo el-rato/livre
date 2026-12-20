@@ -38,6 +38,11 @@ const MIGRATIONS: &[&str] = &[
         updated_at INTEGER NOT NULL
     );
     "#,
+    // v3: which metadata reader last looked at a book (1 = PDF support), so
+    // books without a usable cover aren't re-rendered on every start.
+    r#"
+    ALTER TABLE books ADD COLUMN meta_version INTEGER NOT NULL DEFAULT 0;
+    "#,
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {

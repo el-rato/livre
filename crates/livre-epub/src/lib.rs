@@ -3,6 +3,7 @@
 
 mod book;
 mod metadata;
+pub mod write;
 
 pub use book::{EpubBook, ReadSeek, SpineItem, TocEntry};
 pub use metadata::{Cover, EpubError, EpubMeta, read_metadata, read_metadata_from, resolve_path};

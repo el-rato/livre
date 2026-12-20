@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 livre-epub.workspace = true
+livre-pdf.workspace = true
 blake3.workspace = true
 dirs.workspace = true
 image.workspace = true
@@ -20,6 +21,7 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+livre-pdf = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 zip.workspace = true
 

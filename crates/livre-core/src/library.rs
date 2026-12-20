@@ -228,7 +228,8 @@ impl Library {
 
         self.conn.execute(
             "INSERT INTO books (hash, format, title, author, file_path, file_size, file_mtime, \
-             source, cover_path, added_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             source, cover_path, added_at, meta_version) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1)",
             params![
                 hash,
                 format.as_str(),
@@ -260,6 +261,54 @@ impl Library {
             last_opened_at: None,
             progress: 0.0,
         }))
+    }
+
+    /// Give PDFs added before PDF support their first-page cover, and their
+    /// embedded title and author where they still carry the file-name ones.
+    /// Returns how many books changed.
+    pub fn backfill_pdfs(&self) -> Result<usize> {
+        let rows: Vec<(i64, String, String, String, String)> = self
+            .conn
+            .prepare(
+                "SELECT id, hash, title, author, file_path FROM books \
+                 WHERE format = 'pdf' AND cover_path IS NULL AND meta_version < 1",
+            )?
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut changed = 0;
+        for (id, hash, title, author, file) in rows {
+            let path = Path::new(&file);
+            if !path.exists() {
+                continue; // maybe a drive that isn't plugged in: try again later
+            }
+            let meta = extract_metadata(Format::Pdf, path);
+            self.conn
+                .execute("UPDATE books SET meta_version = 1 WHERE id = ?1", [id])?;
+            let Some(cover) = meta.cover.and_then(|bytes| self.save_cover(&hash, &bytes)) else {
+                continue;
+            };
+            let named_after_file = title == title_from_file_name(path);
+            let title = match meta.title {
+                Some(t) if named_after_file => t,
+                _ => title,
+            };
+            let author = if author.is_empty() {
+                meta.authors.join(", ")
+            } else {
+                author
+            };
+            self.conn.execute(
+                "UPDATE books SET cover_path = ?2, title = ?3, author = ?4 WHERE id = ?1",
+                params![id, cover.to_string_lossy(), title, author],
+            )?;
+            changed += 1;
+        }
+        if changed > 0 {
+            tracing::info!(changed, "PDF covers and titles filled in");
+        }
+        Ok(changed)
     }
 
     fn copy_into_library(
@@ -514,9 +563,39 @@ fn extract_metadata(format: Format, path: &Path) -> Extracted {
                 Extracted::default()
             }
         },
-        // PDF metadata and first-page covers arrive with the PDF engine (M3).
-        Format::Pdf => Extracted::default(),
+        Format::Pdf => match livre_pdf::read_metadata(path) {
+            Ok(m) => Extracted {
+                title: m.title.filter(|t| plausible_pdf_title(t)),
+                authors: m.authors,
+                cover: m.cover_png,
+            },
+            Err(err) => {
+                tracing::warn!(?path, %err, "could not read PDF metadata");
+                Extracted::default()
+            }
+        },
     }
+}
+
+/// Many PDFs carry junk titles from the tool that made them ("Microsoft
+/// Word - draft3.docx", "untitled", a bare file name); the file name does better.
+fn plausible_pdf_title(title: &str) -> bool {
+    let lower = title.trim().to_lowercase();
+    let junk = [
+        "untitled",
+        "title",
+        "document",
+        "microsoft word",
+        "untitled document",
+    ];
+    !(lower.len() < 2
+        || junk.contains(&lower.as_str())
+        || lower.starts_with("microsoft word - ")
+        || [
+            ".doc", ".docx", ".pdf", ".tex", ".dvi", ".indd", ".odt", ".pages", ".rtf",
+        ]
+        .iter()
+        .any(|ext| lower.ends_with(ext)))
 }
 
 fn file_stamp(path: &Path) -> Result<(i64, i64)> {
@@ -710,6 +789,72 @@ mod tests {
             panic!()
         };
         assert!(second.file_path.ends_with("Jane Austen/Emma (2).epub"));
+    }
+
+    #[test]
+    fn pdf_gets_title_author_and_first_page_cover() {
+        let (dir, lib) = library();
+        let pdf = dir.path().join("scan_0001.pdf");
+        fs::write(&pdf, livre_pdf::testing::sample_pdf(2)).unwrap();
+        let ImportOutcome::Added(b) = lib.import(&pdf).unwrap() else {
+            panic!()
+        };
+        assert_eq!(b.title, "Café Notes");
+        assert!(
+            b.author.contains("Ada Writer") && b.author.contains("Ben Writer"),
+            "{}",
+            b.author
+        );
+        let cover = b.cover_path.expect("a cover rendered from page 1");
+        assert!(cover.exists());
+    }
+
+    #[test]
+    fn backfill_gives_old_pdfs_covers_and_titles() {
+        let (dir, lib) = library();
+        let pdf = dir.path().join("cafe_notes.pdf");
+        fs::write(&pdf, livre_pdf::testing::sample_pdf(1)).unwrap();
+        lib.import(&pdf).unwrap();
+        // As M1 stored it: no cover, title from the file name.
+        lib.conn
+            .execute(
+                "UPDATE books SET cover_path = NULL, title = 'x', author = '', meta_version = 0",
+                [],
+            )
+            .unwrap();
+        let file: String = lib
+            .conn
+            .query_row("SELECT file_path FROM books", [], |r| r.get(0))
+            .unwrap();
+        let file_title = title_from_file_name(Path::new(&file));
+        lib.conn
+            .execute("UPDATE books SET title = ?1", [&file_title])
+            .unwrap();
+
+        assert_eq!(lib.backfill_pdfs().unwrap(), 1);
+        let (title, author, cover): (String, String, Option<String>) = lib
+            .conn
+            .query_row("SELECT title, author, cover_path FROM books", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(title, "Café Notes");
+        assert_eq!(author, "Ada Writer, Ben Writer");
+        assert!(cover.is_some());
+        assert_eq!(lib.backfill_pdfs().unwrap(), 0, "done once");
+    }
+
+    #[test]
+    fn junk_pdf_titles_are_ignored() {
+        for junk in [
+            "Microsoft Word - draft3.docx",
+            "untitled",
+            "thesis.pdf",
+            "x",
+        ] {
+            assert!(!plausible_pdf_title(junk), "{junk}");
+        }
+        assert!(plausible_pdf_title("Designing Data-Intensive Applications"));
     }
 
     #[test]

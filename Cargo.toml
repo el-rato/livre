@@ -13,6 +13,7 @@ license = "MIT OR Apache-2.0"
 livre-core = { path = "crates/livre-core" }
 livre-epub = { path = "crates/livre-epub" }
 livre-layout = { path = "crates/livre-layout" }
+livre-pdf = { path = "crates/livre-pdf" }
 livre-render = { path = "crates/livre-render" }
 
 zip = { version = "2", default-features = false, features = ["deflate"] }
@@ -28,6 +29,8 @@ html5ever = "0.40"
 markup5ever_rcdom = "0.40"
 swash = "0.2"
 rayon = "1"
+hayro = "0.10"
+pdfium-render = { version = "0.9", default-features = false, features = ["pdfium_latest", "thread_safe"] }
 # Knuth-Liang patterns for every language, embedded (~3 MB).
 hyphenation = { version = "0.8", features = ["embed_all"] }
 
@@ -60,6 +63,8 @@ opt-level = 3
 [profile.dev.package.livre-render]
 opt-level = 3
 [profile.dev.package.livre-epub]
+opt-level = 3
+[profile.dev.package.livre-pdf]
 opt-level = 3
 
 [profile.release]

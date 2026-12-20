@@ -18,6 +18,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
+      # Embedded into livre.exe by crates/livre-app/build.rs (see vendor/README.md).
+      - name: Fetch PDFium
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download chromium/8206 --repo bblanchon/pdfium-binaries --pattern pdfium-win-x64.tgz --dir vendor/pdfium
+          tar -xzf vendor/pdfium/pdfium-win-x64.tgz -C vendor/pdfium
+          if (-not (Test-Path vendor/pdfium/bin/pdfium.dll)) { throw "PDFium missing" }
+
       - name: Test
         run: cargo test --workspace --locked
 

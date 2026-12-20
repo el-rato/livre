@@ -27,6 +27,21 @@ impl Resources for Book<'_> {
     }
 }
 
+/// `LIVRE_VIEWPORT=758x742` matches a reader window; default 620x860.
+fn viewport() -> Viewport {
+    let (w, h) = std::env::var("LIVRE_VIEWPORT")
+        .ok()
+        .and_then(|v| {
+            let (w, h) = v.split_once('x')?;
+            Some((w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or((620.0, 860.0));
+    Viewport {
+        width: w,
+        height: h,
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 5 {
@@ -45,11 +60,11 @@ fn main() {
         &html,
         path,
         &Book(&book),
-        &ReadingStyle::default(),
-        Viewport {
-            width: 620.0,
-            height: 860.0,
+        &ReadingStyle {
+            language: std::env::var("LIVRE_LANG").unwrap_or_else(|_| "en-us".into()),
+            ..ReadingStyle::default()
         },
+        viewport(),
     );
     let laid_out = started.elapsed();
     let theme = Theme {

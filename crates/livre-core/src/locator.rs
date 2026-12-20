@@ -8,6 +8,9 @@ use std::str::FromStr;
 pub enum Locator {
     /// Spine document index and byte offset into that chapter's plain text.
     Epub { spine: usize, offset: usize },
+    /// PDF page index, and how far down that page the view starts, in
+    /// thousandths of its height (0 = top; used by continuous scrolling).
+    Pdf { page: usize, y: u16 },
 }
 
 impl Locator {
@@ -21,6 +24,7 @@ impl fmt::Display for Locator {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Locator::Epub { spine, offset } => write!(f, "epub:{spine}:{offset}"),
+            Locator::Pdf { page, y } => write!(f, "pdf:{page}:{y}"),
         }
     }
 }
@@ -41,6 +45,15 @@ impl FromStr for Locator {
                 let offset = parts.next().and_then(|p| p.parse().ok()).ok_or_else(err)?;
                 Ok(Locator::Epub { spine, offset })
             }
+            Some("pdf") => {
+                let page = parts.next().and_then(|p| p.parse().ok()).ok_or_else(err)?;
+                // The offset is optional: "pdf:12" means the top of page 12.
+                let y = match parts.next() {
+                    Some(y) => y.parse::<u16>().map_err(|_| err())?.min(1000),
+                    None => 0,
+                };
+                Ok(Locator::Pdf { page, y })
+            }
             _ => Err(err()),
         }
     }
@@ -59,6 +72,15 @@ mod tests {
         assert_eq!(loc.to_string(), "epub:3:1820");
         assert_eq!("epub:3:1820".parse::<Locator>().unwrap(), loc);
         assert!("epub:x:1".parse::<Locator>().is_err());
-        assert!("pdf:1".parse::<Locator>().is_err());
+        assert!("mobi:1".parse::<Locator>().is_err());
+
+        let pdf = Locator::Pdf { page: 41, y: 250 };
+        assert_eq!(pdf.to_string(), "pdf:41:250");
+        assert_eq!("pdf:41:250".parse::<Locator>().unwrap(), pdf);
+        assert_eq!(
+            "pdf:7".parse::<Locator>().unwrap(),
+            Locator::Pdf { page: 7, y: 0 }
+        );
+        assert!("pdf:x".parse::<Locator>().is_err());
     }
 }

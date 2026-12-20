@@ -2,9 +2,9 @@ import { Theme, ThemeMode, Icons } from "theme.slint";
 import { SidebarItem } from "components.slint";
 import { BookItem } from "books.slint";
 import { HomePage, LibraryPage, PdfPage, PlaceholderPage, SettingsPage } from "pages.slint";
-import { ReaderView, ReaderState, TocItem, ReaderSwatch, ReaderColors } from "reader.slint";
+import { ReaderView, ReaderState, TocItem, ReaderSwatch, ReaderColors, ThumbItem, ScrollPage } from "reader.slint";
 
-export { Theme, ThemeMode, BookItem, ReaderState, TocItem, ReaderSwatch, ReaderColors }
+export { Theme, ThemeMode, BookItem, ReaderState, TocItem, ReaderSwatch, ReaderColors, ThumbItem, ScrollPage }
 
 // Pages: 0 Home · 1 Library · 2 PDFs · 3 Highlights · 4 Settings
 component PageHost inherits Rectangle {
@@ -51,7 +51,12 @@ export component AppWindow inherits Window {
     // The window size changed (the reader re-paginates).
     callback window-resized();
 
-    function open(id: int) {
+    // Continuous scroll: jump the page list to `y`.
+    public function reader-scroll-to(y: length) {
+        reader.scroll-to(y);
+    }
+
+    public function open(id: int) {
         root.open-book(id);
         reader.grab-focus();
     }

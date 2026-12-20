@@ -15,10 +15,12 @@ path = "src/main.rs"
 livre-core.workspace = true
 livre-epub.workspace = true
 livre-layout.workspace = true
+livre-pdf.workspace = true
 livre-render.workspace = true
 image.workspace = true
 rfd.workspace = true
 anyhow.workspace = true
+flate2 = "1"
 chrono.workspace = true
 slint.workspace = true
 tracing.workspace = true
@@ -28,6 +30,10 @@ tracing-appender.workspace = true
 [build-dependencies]
 slint-build.workspace = true
 winresource = "0.1"
+flate2 = "1"
+
+[dev-dependencies]
+livre-pdf = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

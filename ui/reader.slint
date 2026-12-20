@@ -8,6 +8,17 @@ export struct TocItem {
     current: bool,
 }
 
+export struct ScrollPage {
+    image: image,
+    y: length,
+    height: length,
+}
+
+export struct ThumbItem {
+    image: image,
+    label: string,
+}
+
 export struct ReaderSwatch {
     name: string,
     page: color,
@@ -129,6 +140,22 @@ export global ReaderState {
     in-out property <int> margin-index;
     in-out property <bool> justify;
     in-out property <int> turn-index; // 0 slide · 1 curl
+    // PDFs: no text options, the page fills the window.
+    // Printed pages (a PDF in page view): text options don't apply.
+    in-out property <bool> is-pdf;
+    // The open book is a PDF (reflowed or not).
+    in-out property <bool> pdf-book;
+    in-out property <int> pdf-view; // 0 text · 1 pages
+    in-out property <bool> spread;
+    in-out property <string> zoom-label: "Fit";
+    // Page thumbnails (PDFs) and the PDF page being read.
+    in-out property <[ThumbItem]> thumbs;
+    in-out property <int> current-page;
+    // Continuous scroll (page view): pages stacked in one list.
+    in-out property <bool> scroll-mode;
+    in-out property <[ScrollPage]> scroll-pages;
+    in-out property <length> scroll-page-width;
+    in-out property <length> scroll-height;
     // While a curl is under way, Rust draws it into this image.
     in-out property <image> curl-page;
     in-out property <bool> curling;
@@ -151,12 +178,28 @@ export global ReaderState {
     // Curl dragging: press point and current point as fractions of the page.
     callback curl-drag(float, float, float, float);
     callback curl-release();
+    callback zoom(int); // +1 in · -1 out · 0 fit
+    callback set-pdf-view(int);
+    callback set-spread(bool);
+    callback thumbs-wanted();
+    callback thumb-selected(int);
+    callback set-scroll(bool);
+    // Top of the visible part of the list, and its height.
+    callback scroll-moved(length, length);
 
 }
 
 export component ReaderView inherits Rectangle {
     public function grab-focus() {
         keys.focus();
+    }
+
+    public function scroll-to(y: length) {
+        scroller.viewport-y = -max(0px, min(y, scroller.viewport-height - scroller.height));
+    }
+
+    function scroll-by(dy: length) {
+        root.scroll-to(-scroller.viewport-y + dy);
     }
 
     property <length> threshold: min(140px, root.width * 0.18);
@@ -167,6 +210,7 @@ export component ReaderView inherits Rectangle {
 
     // Pages: previous and next wait one window-width away.
     for slot[i] in [-1, 0, 1]: Image {
+        opacity: ReaderState.scroll-mode ? 0 : 1;
         // Snapped to device pixels: the page image is rendered 1:1.
         x: round(((root.width - ReaderState.page-width) / 2 + ReaderState.shift + slot * root.width) / 1phx) * 1phx;
         y: round((root.height - ReaderState.page-height) / 2 / 1phx) * 1phx;
@@ -233,9 +277,11 @@ export component ReaderView inherits Rectangle {
             if (self.dragging) {
                 return;
             }
-            if (self.mouse-x < root.width * 0.25) {
+            // Zone by where the press landed: mouse-x can lag behind when
+            // no move event preceded the click (touch, pen, synthetic input).
+            if (self.pressed-x < root.width * 0.25) {
                 ReaderState.turn(-1);
-            } else if (self.mouse-x > root.width * 0.75) {
+            } else if (self.pressed-x > root.width * 0.75) {
                 ReaderState.turn(1);
             } else {
                 ReaderState.controls = !ReaderState.controls;
@@ -261,6 +307,14 @@ export component ReaderView inherits Rectangle {
             }
         }
         scroll-event(event) => {
+            if (event.modifiers.control) {
+                if (event.delta-y > 0) {
+                    ReaderState.zoom(1);
+                } else if (event.delta-y < 0) {
+                    ReaderState.zoom(-1);
+                }
+                return accept;
+            }
             if (wheel-lock.running) {
                 return accept;
             }
@@ -280,17 +334,103 @@ export component ReaderView inherits Rectangle {
         triggered => { self.running = false; }
     }
 
+    // Continuous scroll: every page in one list, drawn as it comes into view.
+    scroller := Flickable {
+        visible: ReaderState.scroll-mode;
+        viewport-height: ReaderState.scroll-height;
+        changed viewport-y => {
+            ReaderState.scroll-moved(-self.viewport-y, self.height);
+        }
+        changed height => {
+            ReaderState.scroll-moved(-self.viewport-y, self.height);
+        }
+        TouchArea {
+            width: scroller.width;
+            height: ReaderState.scroll-height;
+            changed mouse-x => {
+                ReaderState.activity();
+            }
+            clicked => {
+                ReaderState.panel = 0;
+                ReaderState.controls = !ReaderState.controls;
+            }
+            scroll-event(event) => {
+                if (event.modifiers.control) {
+                    if (event.delta-y > 0) {
+                        ReaderState.zoom(1);
+                    } else if (event.delta-y < 0) {
+                        ReaderState.zoom(-1);
+                    }
+                    return accept;
+                }
+                reject
+            }
+        }
+        for p in ReaderState.scroll-pages: Rectangle {
+            x: round((scroller.width - ReaderState.scroll-page-width) / 2 / 1phx) * 1phx;
+            y: p.y;
+            width: ReaderState.scroll-page-width;
+            height: p.height;
+            background: ReaderState.colors.page;
+            drop-shadow-blur: 10px;
+            drop-shadow-color: #0000002a;
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: p.image;
+            }
+        }
+    }
+
     keys := FocusScope {
         width: 0px;
         height: 0px;
         key-pressed(event) => {
             ReaderState.activity();
+            if (ReaderState.scroll-mode && !event.modifiers.control) {
+                if (event.text == Key.DownArrow) {
+                    root.scroll-by(60px);
+                    return accept;
+                }
+                if (event.text == Key.UpArrow) {
+                    root.scroll-by(-60px);
+                    return accept;
+                }
+                if (event.text == Key.PageDown || event.text == " " || event.text == Key.RightArrow) {
+                    root.scroll-by(scroller.height * 0.88);
+                    return accept;
+                }
+                if (event.text == Key.PageUp || event.text == Key.LeftArrow) {
+                    root.scroll-by(-scroller.height * 0.88);
+                    return accept;
+                }
+                if (event.text == Key.Home) {
+                    root.scroll-to(0px);
+                    return accept;
+                }
+                if (event.text == Key.End) {
+                    root.scroll-to(scroller.viewport-height);
+                    return accept;
+                }
+            }
             if (event.text == Key.RightArrow || event.text == Key.PageDown || event.text == " " || event.text == Key.DownArrow) {
                 ReaderState.turn(1);
                 return accept;
             }
             if (event.text == Key.LeftArrow || event.text == Key.PageUp || event.text == Key.UpArrow) {
                 ReaderState.turn(-1);
+                return accept;
+            }
+            if (event.modifiers.control && (event.text == "=" || event.text == "+")) {
+                ReaderState.zoom(1);
+                return accept;
+            }
+            if (event.modifiers.control && event.text == "-") {
+                ReaderState.zoom(-1);
+                return accept;
+            }
+            if (event.modifiers.control && event.text == "0") {
+                ReaderState.zoom(0);
                 return accept;
             }
             if (event.text == Key.Escape) {
@@ -310,7 +450,7 @@ export component ReaderView inherits Rectangle {
         text: ReaderState.page-label == "" ? ReaderState.chapter-title : ReaderState.page-label + "   ·   " + ReaderState.page-hint;
         font-size: 12px;
         color: ReaderState.colors.muted;
-        opacity: ReaderState.controls ? 0 : 0.85;
+        opacity: ReaderState.controls || ReaderState.scroll-mode ? 0 : 0.85;
         animate opacity { duration: Theme.normal; }
         x: (root.width - self.width) / 2;
         y: root.height - 30px;
@@ -349,6 +489,16 @@ export component ReaderView inherits Rectangle {
                     colors: ReaderState.colors;
                     active: ReaderState.panel == 1;
                     clicked => { ReaderState.panel = ReaderState.panel == 1 ? 0 : 1; }
+                }
+                if ReaderState.pdf-book: IconButton {
+                    y: 9px;
+                    icon: "\u{E8A9}";
+                    colors: ReaderState.colors;
+                    active: ReaderState.panel == 3;
+                    clicked => {
+                        ReaderState.thumbs-wanted();
+                        ReaderState.panel = ReaderState.panel == 3 ? 0 : 3;
+                    }
                 }
             }
             Text {
@@ -445,6 +595,63 @@ export component ReaderView inherits Rectangle {
             text: root.scrub-preview >= 0 ? round(root.scrub-preview * 100) + "%" : ReaderState.page-label == "" ? ReaderState.chapter-title : ReaderState.chapter-title + "   ·   " + ReaderState.page-label;
             font-size: 12px;
             color: ReaderState.colors.muted;
+        }
+    }
+
+    // Pages panel: a grid of the PDF's pages.
+    if ReaderState.panel == 3: pages-panel := Rectangle {
+        property <length> cell-w: 150px;
+        property <length> cell-h: 226px;
+        property <int> cols: max(1, floor((self.width - 32px) / self.cell-w));
+        y: 52px;
+        width: root.width;
+        height: root.height - 52px;
+        background: ReaderState.colors.panel;
+        TouchArea { }
+        Flickable {
+            viewport-height: ceil(ReaderState.thumbs.length / pages-panel.cols) * pages-panel.cell-h + 32px;
+            init => {
+                self.viewport-y = -max(0px, min(self.viewport-height - self.height, floor(ReaderState.current-page / pages-panel.cols) * pages-panel.cell-h - 80px));
+            }
+            for t[i] in ReaderState.thumbs: Rectangle {
+                x: (parent.width - pages-panel.cols * pages-panel.cell-w) / 2 + mod(i, pages-panel.cols) * pages-panel.cell-w;
+                y: 16px + floor(i / pages-panel.cols) * pages-panel.cell-h;
+                width: pages-panel.cell-w;
+                height: pages-panel.cell-h;
+                Rectangle {
+                    x: 14px;
+                    y: 10px;
+                    width: parent.width - 28px;
+                    height: parent.height - 44px;
+                    border-radius: 3px;
+                    background: #ffffff;
+                    border-width: i == ReaderState.current-page ? 2px : 1px;
+                    border-color: i == ReaderState.current-page ? ReaderState.colors.accent : ReaderState.colors.ink.with-alpha(thumb-touch.has-hover ? 0.35 : 0.14);
+                    drop-shadow-blur: thumb-touch.has-hover ? 10px : 4px;
+                    drop-shadow-color: #00000026;
+                    clip: true;
+                    Image {
+                        width: parent.width - 2px;
+                        height: parent.height - 2px;
+                        source: t.image;
+                        image-fit: contain;
+                    }
+                }
+                Text {
+                    y: parent.height - 30px;
+                    x: (parent.width - self.width) / 2;
+                    text: t.label;
+                    font-size: 12px;
+                    font-weight: i == ReaderState.current-page ? 600 : 400;
+                    color: i == ReaderState.current-page ? ReaderState.colors.accent : ReaderState.colors.muted;
+                }
+                thumb-touch := TouchArea {
+                    clicked => {
+                        ReaderState.thumb-selected(i);
+                        ReaderState.panel = 0;
+                    }
+                }
+            }
         }
     }
 
@@ -551,106 +758,178 @@ export component ReaderView inherits Rectangle {
                 }
             }
 
-            HorizontalLayout {
-                spacing: 8px;
-                height: 40px;
-                Rectangle {
-                    border-radius: 8px;
-                    background: minus-touch.has-hover ? ReaderState.colors.ink.with-alpha(0.12) : ReaderState.colors.ink.with-alpha(0.07);
-                    Text {
-                        text: "A";
-                        font-family: Theme.serif;
-                        font-size: 13px;
-                        color: ReaderState.colors.ink;
-                    }
-                    minus-touch := TouchArea {
-                        clicked => { ReaderState.change-size(-1); }
-                    }
+            // PDFs: reflowed text, or the printed pages.
+            if ReaderState.pdf-book: VerticalLayout {
+                spacing: 10px;
+                SectionLabel {
+                    text: "PDF VIEW";
+                    colors: ReaderState.colors;
                 }
-                Text {
-                    text: ReaderState.size-label;
-                    font-size: 12px;
-                    color: ReaderState.colors.muted;
-                    vertical-alignment: center;
-                    horizontal-alignment: center;
-                    width: 54px;
-                }
-                Rectangle {
-                    border-radius: 8px;
-                    background: plus-touch.has-hover ? ReaderState.colors.ink.with-alpha(0.12) : ReaderState.colors.ink.with-alpha(0.07);
-                    Text {
-                        text: "A";
-                        font-family: Theme.serif;
-                        font-size: 21px;
-                        color: ReaderState.colors.ink;
-                    }
-                    plus-touch := TouchArea {
-                        clicked => { ReaderState.change-size(1); }
-                    }
+                Choice {
+                    options: ["Text", "Original pages"];
+                    selected: ReaderState.pdf-view;
+                    colors: ReaderState.colors;
+                    chosen(i) => { ReaderState.set-pdf-view(i); }
                 }
             }
 
-            SectionLabel {
-                text: "FONT";
-                colors: ReaderState.colors;
-            }
-            VerticalLayout {
-                spacing: 1px;
-                for f[i] in ReaderState.fonts: Rectangle {
-                    height: 32px;
-                    border-radius: 7px;
-                    background: font-touch.has-hover ? ReaderState.colors.ink.with-alpha(0.06) : transparent;
+            // Page view: zoom and spreads.
+            if ReaderState.is-pdf: VerticalLayout {
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    height: 40px;
+                    Rectangle {
+                        border-radius: 8px;
+                        background: zoom-out.has-hover ? ReaderState.colors.ink.with-alpha(0.12) : ReaderState.colors.ink.with-alpha(0.07);
+                        Text {
+                            text: "−";
+                            font-size: 18px;
+                            color: ReaderState.colors.ink;
+                        }
+                        zoom-out := TouchArea {
+                            clicked => { ReaderState.zoom(-1); }
+                        }
+                    }
                     Text {
-                        x: 10px;
-                        text: f;
-                        font-family: i == 0 ? Theme.ui-font : f;
-                        font-size: 15px;
-                        color: ReaderState.colors.ink;
+                        text: ReaderState.zoom-label;
+                        font-size: 12px;
+                        color: ReaderState.colors.muted;
                         vertical-alignment: center;
+                        horizontal-alignment: center;
+                        width: 54px;
                     }
-                    if i == ReaderState.font-index: Text {
-                        x: parent.width - 28px;
-                        text: "\u{E73E}";
-                        font-family: Theme.icon-font;
-                        font-size: 13px;
-                        color: ReaderState.colors.accent;
-                        vertical-alignment: center;
+                    Rectangle {
+                        border-radius: 8px;
+                        background: zoom-in.has-hover ? ReaderState.colors.ink.with-alpha(0.12) : ReaderState.colors.ink.with-alpha(0.07);
+                        Text {
+                            text: "+";
+                            font-size: 18px;
+                            color: ReaderState.colors.ink;
+                        }
+                        zoom-in := TouchArea {
+                            clicked => { ReaderState.zoom(1); }
+                        }
                     }
-                    font-touch := TouchArea {
-                        clicked => { ReaderState.set-font(i); }
-                    }
+                }
+                Choice {
+                    options: ["Turn pages", "Scroll"];
+                    selected: ReaderState.scroll-mode ? 1 : 0;
+                    colors: ReaderState.colors;
+                    chosen(i) => { ReaderState.set-scroll(i == 1); }
+                }
+                if !ReaderState.scroll-mode: Choice {
+                    options: ["Two pages", "One page"];
+                    selected: ReaderState.spread ? 0 : 1;
+                    colors: ReaderState.colors;
+                    chosen(i) => { ReaderState.set-spread(i == 0); }
                 }
             }
 
-            SectionLabel {
-                text: "LINE SPACING";
-                colors: ReaderState.colors;
-            }
-            Choice {
-                options: ["Tight", "Normal", "Loose"];
-                selected: ReaderState.spacing-index;
-                colors: ReaderState.colors;
-                chosen(i) => { ReaderState.set-spacing(i); }
-            }
-            SectionLabel {
-                text: "MARGINS";
-                colors: ReaderState.colors;
-            }
-            Choice {
-                options: ["Narrow", "Normal", "Wide"];
-                selected: ReaderState.margin-index;
-                colors: ReaderState.colors;
-                chosen(i) => { ReaderState.set-margin(i); }
-            }
-            SectionLabel {
-                text: "ALIGNMENT";
-                colors: ReaderState.colors;
-            }
-            Choice {
-                options: ["Left", "Justified"];
-                selected: ReaderState.justify ? 1 : 0;
-                colors: ReaderState.colors;
-                chosen(i) => { ReaderState.set-justify(i == 1); }
+            // Text options: EPUBs and reflowed PDFs.
+            if !ReaderState.is-pdf: VerticalLayout {
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    height: 40px;
+                    Rectangle {
+                        border-radius: 8px;
+                        background: minus-touch.has-hover ? ReaderState.colors.ink.with-alpha(0.12) : ReaderState.colors.ink.with-alpha(0.07);
+                        Text {
+                            text: "A";
+                            font-family: Theme.serif;
+                            font-size: 13px;
+                            color: ReaderState.colors.ink;
+                        }
+                        minus-touch := TouchArea {
+                            clicked => { ReaderState.change-size(-1); }
+                        }
+                    }
+                    Text {
+                        text: ReaderState.size-label;
+                        font-size: 12px;
+                        color: ReaderState.colors.muted;
+                        vertical-alignment: center;
+                        horizontal-alignment: center;
+                        width: 54px;
+                    }
+                    Rectangle {
+                        border-radius: 8px;
+                        background: plus-touch.has-hover ? ReaderState.colors.ink.with-alpha(0.12) : ReaderState.colors.ink.with-alpha(0.07);
+                        Text {
+                            text: "A";
+                            font-family: Theme.serif;
+                            font-size: 21px;
+                            color: ReaderState.colors.ink;
+                        }
+                        plus-touch := TouchArea {
+                            clicked => { ReaderState.change-size(1); }
+                        }
+                    }
+                }
+
+                SectionLabel {
+                    text: "FONT";
+                    colors: ReaderState.colors;
+                }
+                VerticalLayout {
+                    spacing: 1px;
+                    for f[i] in ReaderState.fonts: Rectangle {
+                        height: 32px;
+                        border-radius: 7px;
+                        background: font-touch.has-hover ? ReaderState.colors.ink.with-alpha(0.06) : transparent;
+                        Text {
+                            x: 10px;
+                            text: f;
+                            font-family: i == 0 ? Theme.ui-font : f;
+                            font-size: 15px;
+                            color: ReaderState.colors.ink;
+                            vertical-alignment: center;
+                        }
+                        if i == ReaderState.font-index: Text {
+                            x: parent.width - 28px;
+                            text: "\u{E73E}";
+                            font-family: Theme.icon-font;
+                            font-size: 13px;
+                            color: ReaderState.colors.accent;
+                            vertical-alignment: center;
+                        }
+                        font-touch := TouchArea {
+                            clicked => { ReaderState.set-font(i); }
+                        }
+                    }
+                }
+
+                SectionLabel {
+                    text: "LINE SPACING";
+                    colors: ReaderState.colors;
+                }
+                Choice {
+                    options: ["Tight", "Normal", "Loose"];
+                    selected: ReaderState.spacing-index;
+                    colors: ReaderState.colors;
+                    chosen(i) => { ReaderState.set-spacing(i); }
+                }
+                SectionLabel {
+                    text: "MARGINS";
+                    colors: ReaderState.colors;
+                }
+                Choice {
+                    options: ["Narrow", "Normal", "Wide"];
+                    selected: ReaderState.margin-index;
+                    colors: ReaderState.colors;
+                    chosen(i) => { ReaderState.set-margin(i); }
+                }
+                SectionLabel {
+                    text: "ALIGNMENT";
+                    colors: ReaderState.colors;
+                }
+                Choice {
+                    options: ["Left", "Justified"];
+                    selected: ReaderState.justify ? 1 : 0;
+                    colors: ReaderState.colors;
+                    chosen(i) => { ReaderState.set-justify(i == 1); }
+                }
             }
             SectionLabel {
                 text: "PAGE TURN";

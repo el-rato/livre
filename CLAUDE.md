@@ -5,7 +5,8 @@
 ## Locked decisions (don't re-ask)
 - UI: **Slint** (only `livre-app` depends on it). GPU: **wgpu** via Slint interop; page textures drawn with vello.
 - EPUB: **our own layout engine** (html5ever → CSS-subset cascade → parley lines → paginate). No webview, no Blitz (fallback idea only).
-- PDF: **hayro (pure Rust) first, pdfium-render fallback** behind a `PdfBackend` trait.
+- PDF: **PDFium preferred** (user, 2026-12-20: hayro text looked weak), **hayro fallback** when PDFium is missing or
+  refuses a file, behind a `PdfBackend` trait.
 - Page turns: **slide** and **curl** (default; user asked for it early). Curl is CPU for now (`livre-render::curl`,
   cylinder model, back shows mirrored text at 24%); M6 moves the same geometry to a WGSL shader.
 - Reader UI: **immersive**: controls fade in on mouse move/tap and hide after 2 s.
@@ -44,7 +45,7 @@
 - PowerShell eats a bare `--`: write `.\dev.ps1 clippy --workspace --all-targets '--' -D warnings`.
 - Slint widgets aren't in the accessibility tree and ignore background clicks: for UI checks, launch with a prepared
   data dir (settings.json, or book paths as CLI args to import them) and screenshot; clicking needs full-screen control.
-- Sample books: `scratchpad/scripts/make_samples.py <outdir>` (EPUBs with/without PNG covers + a stub PDF).
+- Sample books: `python tools/make_samples.py <outdir>` (EPUBs with/without PNG covers + a stub PDF).
 
 ## What exists (M0–M1)
 - `livre-epub`: `read_metadata` → title, authors, language, cover bytes (EPUB 2 + 3 cover rules, href resolution). 5 tests.
@@ -86,6 +87,41 @@
     UI controller (slide/curl animations, drag, ≤2 curl frames in flight), `ReaderState` global in `ui/reader.slint`
     (top bar, scrubber, TOC panel, Aa panel: 7 themes, fonts, size, spacing, margins, justify, page turn).
   - Not yet visually verified by me: curl in-app, Aa panel, TOC panel.
-- [ ] M2 EPUB reader ← **now** · M3 PDF · M4 Annotations · M5 Dict/Search/TTS · M6 Curl · M7 AI · M8 Stats · M9 Ship
+- M3 (in progress, branch `m3/pdf-reader`, uncommitted):
+  - `livre-pdf`: `PdfBackend` trait + `HayroBackend` (hayro 0.10; a `RenderCache` per render because it borrows
+    the page), `PdfDocument` (sizes, `render_to_fit`), outline incl. named dests (`outline.rs`), PDF text strings,
+    `read_metadata` (title/authors, first-page PNG cover, blank pages skipped). Feature `testing`: `sample_pdf(n)`.
+  - Core: `Locator::Pdf{page, y}` (`pdf:12:250`), PDF metadata on import, junk-title filter,
+    `backfill_pdfs` (migration v3 `meta_version`) for PDFs imported before M3.
+  - App: worker is format-neutral via `PageSource` (`reader/epub.rs`, `reader/pdf.rs`). PDF pages are fitted onto a
+    canvas of the most common page size, recoloured per theme (luma → paper..ink, chroma kept). Aa hides text
+    options for PDFs. One book path on the command line imports *and opens* it.
+  - Fixed on M2: crash when preloading an unlaid chapter; panic hook logs worker panics; reader closes on panic.
+  - PDFium (pdfium-render 0.9, DLL chromium/8206 in gitignored `vendor/pdfium`, see vendor/README.md): one
+    "pdfium" service thread owns the library and all documents (they aren't Send); `PdfiumBackend` is a channel
+    handle. livre-app build.rs zlib-embeds the DLL (`cfg(livre_pdfium)`), `pdfium.rs` unpacks it to
+    `<data>/pdfium/pdfium-<build>.dll` on first run. ~5 ms/page vs hayro ~45 ms. release.yml fetches it.
+  - **PDFs read as text by default** (user, 2026-12-20: "like the epub, not pngs"): `livre_pdf::reflow` rebuilds
+    lines → paragraphs (gap/indent/"next word would have fit"; spaced-paragraph books ignore short lines),
+    drops page numbers/running heads, dehyphenates, headings by type size, chapters along the outline; each page
+    leaves a `pdf-p<n>` anchor. `livre_epub::write::build_epub` packs it; cached in `<data>/reflow/<hash>-v<N>.epub`
+    (bump `REFLOW_VERSION` when output changes). App `reader/reflow.rs` wraps `EpubSource`, locators stay
+    `pdf:<page>:<y>` (y = thousandths into that page's text) so they hold across views. Needs PDFium glyphs;
+    scans (little text) fall back to the page view. Aa → "PDF view: Text | Original pages".
+  - Page view (`reader/pdf.rs`): doc-wide margin trim (ink box over sampled pages, pages with ink outside it shown
+    whole), reader margins, two-page spreads with spine shade on wide windows (cover alone), zoom (Ctrl+wheel,
+    Ctrl +/−/0; past fit a page splits into overlapping screens; capped at fit width), ink gamma 0.8.
+    In text views Ctrl+wheel/± change the type size.
+  - Reflow extras (`livre_pdf::figures`, REFLOW_VERSION 4): figures = ink bands left after blanking glyphs, cropped
+    at 3× as PNGs into the EPUB (`NewBook.resources`), placed before the first line below them; tables (≥2 rows of
+    ≥3 cells) are cut out as images; two-column pages (≥4 two-cell rows, ≥30%) read left column then right.
+  - Page view: dark themes spare photos (figures with ≥30% mid-tone/colour pixels, inset 3.5 pt); Pages panel
+    (panel 3, PDFs only) = thumbnail grid rendered on a "thumbs" thread nearest-first; continuous scroll
+    (`pdf_scroll`, Aa "Turn pages | Scroll"): Flickable of page placeholders, pages drawn within ±½ screen,
+    dropped beyond ±4; position = page under 30% of the window, saved exactly (`scroll_spot`, not spread-snapped).
+  - Not verified on screen (Slint ignores background input): Pages panel, scrolling itself, zoom in scroll mode.
+  - Left for later: search inside the page view, OCR for scans.
+- Test PDF: `python tools/make_pdf.py <out.pdf>` (9 pages, outline, figures; stdlib only).
+- [ ] M2 EPUB reader (pushed, not merged) · M3 PDF ← **now** · M4 Annotations · M5 Dict/Search/TTS · M6 Curl · M7 AI · M8 Stats · M9 Ship
 
 _Update the Status list and add new locked decisions here as work progresses. Keep this file short._
