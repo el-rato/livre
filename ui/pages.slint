@@ -1,5 +1,5 @@
 import { Theme, ThemeMode, Icons } from "theme.slint";
-import { EmptyState, GhostButton, PageHeader, PrimaryButton, SearchField, Segmented, ThemeSwatch } from "components.slint";
+import { EmptyState, GhostButton, Icon, PageHeader, PrimaryButton, SearchField, Segmented, ThemeSwatch } from "components.slint";
 import { BookCover, BookGrid, BookItem, BookRow } from "books.slint";
 
 export component HomePage inherits Rectangle {
@@ -183,7 +183,7 @@ export component PdfPage inherits Rectangle {
 
 export component PlaceholderPage inherits Rectangle {
     in property <string> title;
-    in property <string> icon;
+    in property <image> icon;
     in property <string> empty-title;
     in property <string> empty-message;
 
@@ -256,7 +256,7 @@ export component SettingsPage inherits Rectangle {
                 }
             }
             Text {
-                text: "Auto follows your Windows light or dark mode. More reading themes come with the reader.";
+                text: "Auto follows your system light or dark mode. More reading themes come with the reader.";
                 font-size: 13px;
                 color: Theme.text-secondary;
                 wrap: word-wrap;
@@ -280,12 +280,10 @@ export component SettingsPage inherits Rectangle {
                     padding-left: 14px;
                     padding-right: 6px;
                     spacing: 12px;
-                    Text {
-                        text: Icons.folder;
-                        font-family: Theme.icon-font;
-                        font-size: 15px;
-                        color: Theme.accent;
-                        vertical-alignment: center;
+                    Icon {
+                        source: Icons.folder;
+                        size: 16px;
+                        tint: Theme.accent;
                     }
                     Text {
                         text: folder;

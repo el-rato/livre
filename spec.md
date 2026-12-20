@@ -1,7 +1,7 @@
 # Livre — Specification
 
-> A native Windows EPUB + PDF reader written in pure Rust, aiming for Apple Books–level polish.
-> Status: **Planning** · Spec version 0.1 · 2026-12-19
+> A native EPUB + PDF reader for **Windows and Linux**, written in pure Rust, aiming for Apple Books–level polish.
+> Status: **Planning** · Spec version 0.2 · 2026-12-20 (0.2: Linux joins Windows as a supported platform)
 
 ---
 
@@ -13,7 +13,7 @@ Reading on Livre should feel like holding a book. The page is the whole UI, and 
 **Approach:** ship an MVP that is usable early, then polish in layers. Every milestone should leave the app something we'd actually want to read in.
 
 ### Non-goals (for now)
-- macOS / Linux builds (Slint makes them possible later, but we don't target them)
+- macOS builds (Slint makes them possible later, but we don't target them yet)
 - A book store, DRM-protected books (Adobe ADEPT, Kindle formats)
 - Cloud sync between devices (could come after v1)
 - Collections / custom shelves, touch & pen (deferred; see §12)
@@ -29,6 +29,7 @@ Reading on Livre should feel like holding a book. The page is the whole UI, and 
 | GPU | **wgpu**, via Slint's wgpu interop | Page textures, the page-curl shader, smooth 120 Hz turns |
 | Page rasterization | **vello** (wgpu) or tiny-skia (CPU fallback) | Draws laid-out glyphs and images into page textures |
 | Text layout & shaping | **parley** (+ fontique, swash) | Pure Rust, bidi, shaping, line breaking |
+| UI fonts & icons | **Inter** + **Literata** (OFL) embedded; **Lucide** SVG icons (ISC) | Identical look on Windows and Linux; no system-only fonts (§3.4) |
 | Hyphenation | `hyphenation` crate (Knuth–Liang) | Book-quality justified text |
 | EPUB container | `zip` + `quick-xml` | OPF, NCX, nav.xhtml |
 | HTML parsing | `html5ever` / `markup5ever_rcdom` | Robust XHTML/HTML parsing |
@@ -36,13 +37,13 @@ Reading on Livre should feel like holding a book. The page is the whole UI, and 
 | PDF | **hayro** (pure Rust) first, **pdfium-render** fallback | Keep it Rust; never fail to open a file |
 | Database | SQLite via `rusqlite` (bundled) + FTS5 | Library, annotations, stats, library-wide search |
 | Folder watching | `notify` | Watched-folder library mode |
-| TTS | Windows `SpeechSynthesis` via `windows-rs` | Built-in voices, word-boundary events for highlighting |
+| TTS | Windows: `SpeechSynthesis` via `windows-rs`; Linux: Speech Dispatcher | Built-in voices, word-boundary events for highlighting (§8.3) |
 | AI (cloud) | Claude API over `reqwest` (rustls) | Explanations that use the surrounding text, recaps |
 | Offline dictionary | Bundled WordNet (+ optional Wiktionary pack) | Instant, offline meanings |
-| Secrets | `keyring` (Windows Credential Manager) | The API key is never stored in plain text |
+| Secrets | `keyring`: Windows Credential Manager / Linux Secret Service (GNOME Keyring, KWallet) | The API key is never stored in plain text |
 | Async | `tokio` (background work only) | IO, AI calls, indexing; the UI thread is never blocked |
 | Logging | `tracing` + `tracing-subscriber` (rolling file) | Debugging in the field |
-| Packaging | `cargo-packager` → MSIX + portable .zip | Installer with Start menu entry and file associations |
+| Packaging | Windows: one self-contained `livre.exe`; Linux: one binary in a `.tar.gz` with a `.desktop` file, icon and `install.sh` | No installer or runtime needed (§3.3). Flatpak/AppImage and an MSIX installer are options for M9 |
 
 ### Why our own EPUB layout engine?
 Slint has no HTML engine, and a pure-Rust browser engine (Blitz, Servo) isn't designed for **pagination**: fragmenting content across pages, controlling widows and orphans, keeping page breaks stable when you resize. A focused engine that understands only "book HTML" is smaller, faster, and gives us the typographic control that makes a reader feel premium. **Blitz** stays as a fallback idea for pathological books.
@@ -65,8 +66,9 @@ livre/
 │  ├─ livre-render/          wgpu: page rasterization, texture cache, curl/slide shaders
 │  ├─ livre-dict/            offline dictionary index + lookup
 │  ├─ livre-ai/              AI provider trait, Claude client, prompts, cache
-│  └─ livre-tts/             Windows speech synthesis wrapper
+│  └─ livre-tts/             speech synthesis: Windows SpeechSynthesis / Linux Speech Dispatcher
 ├─ ui/                       .slint files (components, themes, icons)
+├─ packaging/linux/          livre.desktop, install.sh
 ├─ assets/                   fonts, dictionary data, shaders (.wgsl)
 ├─ docs/                     ADRs (architecture decision records)
 ├─ spec.md                   this file
@@ -97,12 +99,29 @@ livre/
 - **Tokio runtime:** library import, folder watching, AI requests, search indexing.
 - Results come back to the UI via `slint::invoke_from_event_loop`.
 
+### 3.4 Platforms
+
+Livre targets **Windows 10/11 (x64)** and **Linux (x64; Wayland and X11)** from one codebase.
+
+- **UI backend:** Slint's winit backend on both OSes, with the Qt backend switched off and the widget style pinned to
+  `fluent`, so the app looks and behaves the same everywhere.
+- **Fonts & icons are bundled**, never taken from the system: Inter (UI) and Literata (serif) are embedded in the binary,
+  and icons are Lucide SVGs tinted at runtime. Windows-only fonts (Segoe UI, Segoe Fluent Icons, Georgia) are not used.
+- **Platform code** lives behind `cfg(windows)` / `cfg(target_os = "linux")` in the few places that need it: TTS, keychain,
+  Windows resources (icon, version info), and the Linux app id (`livre`, which matches `livre.desktop`). Everything else is shared.
+- **Data folder:** `%LOCALAPPDATA%\Livre` on Windows, `$XDG_DATA_HOME/livre` (`~/.local/share/livre`) on Linux; `LIVRE_DATA_DIR` overrides both.
+- **Releases:** Windows gets one self-contained `livre.exe` (static CRT). Linux gets one binary that links only glibc: Wayland, X11,
+  fontconfig and OpenGL are loaded at runtime. It is built on Ubuntu 22.04 so it runs on older distributions too, and ships
+  as a `.tar.gz` with `livre.desktop`, the icon and `install.sh` (per-user install into `~/.local`, no root needed).
+- **Downloaded or embedded assets** (PDFium in M3, WordNet in M5) need a build for each platform (`pdfium.dll` / `libpdfium.so`).
+- **CI** runs fmt, clippy and tests on both `windows-latest` and `ubuntu-22.04`.
+
 ---
 
 ## 4. Library
 
 ### 4.1 Sources (both modes)
-- **Import:** drag and drop, or File → Add, copies the book into `%LOCALAPPDATA%\Livre\Library\<author>\<title>.<ext>`.
+- **Import:** drag and drop, or File → Add, copies the book into `<data>/Library/<author>/<title>.<ext>`, where `<data>` is `%LOCALAPPDATA%\Livre` on Windows and `~/.local/share/livre` on Linux. File names are made Windows-safe on every OS, so a library folder can move between them.
 - **Watched folders:** user-chosen folders are indexed in place; `notify` picks up new, moved and deleted files.
 - Duplicates are detected by content hash (BLAKE3).
 
@@ -125,7 +144,8 @@ livre/
   - **Top bar:** ← Library · book title · TOC ☰ · Search 🔍 · Bookmark 🔖 · **Aa** · Read aloud 🔊
   - **Bottom:** a page scrubber slider with chapter ticks; a hover tooltip shows the chapter name and page.
   - A footer that stays visible but faint: "Page 42 of 310 · 12 min left in chapter".
-- Window: custom-drawn title bar area, which blends into the page color. Windows 11 snap layouts stay working.
+- Window: custom-drawn title bar area, which blends into the page color. Windows 11 snap layouts stay working. On Linux, keep the
+  compositor's decorations where it provides them, and behave well when tiled (Wayland compositors place and size windows).
 
 ### 5.2 Page turning
 - **Slide** (M2): pages slide sideways with spring physics. Drag to scrub; a flick commits the turn.
@@ -154,7 +174,7 @@ Performance targets: first page drawn in < 150 ms after opening; a chapter pagin
 
 ### 5.4 Themes & typography (Aa panel)
 - **Themes:** Original (white) · Quiet (soft gray) · Paper (warm sepia) · Calm (beige) · Focus (dim gray) · Night (dark) · OLED Black. Each defines background, text, accent and highlight colors.
-- Auto theme: follows Windows light/dark, or a sunset schedule.
+- Auto theme: follows the system light/dark setting (Windows; on Linux the XDG desktop portal `color-scheme`), or a sunset schedule.
 - **Fonts (bundled, OFL):** Literata, Source Serif 4, EB Garamond, Atkinson Hyperlegible, Inter, plus "Publisher default".
 - Controls: font size (10 steps), line spacing, character spacing, word spacing, margins, justify on/off, hyphenation on/off, bold text.
 - Changes apply live. The panel is a popover with a live preview.
@@ -200,7 +220,10 @@ Performance targets: first page drawn in < 150 ms after opening; a chapter pagin
 - Library: FTS5 over metadata and extracted text.
 
 ### 8.3 Read aloud (TTS)
-- Windows `SpeechSynthesis` voices (including natural voices when installed). Speed and voice are set in the Aa panel.
+- Windows: `SpeechSynthesis` voices (including natural voices when installed). Linux: Speech Dispatcher (`speechd`, with
+  espeak-ng, Piper or other output modules; word positions via SSML marks). `livre-tts` hides both behind one `Speaker` trait.
+  If no speech service is running on Linux, the Read aloud button explains how to install one instead of failing silently.
+- Speed and voice are set in the Aa panel.
 - The current sentence is highlighted, and the current word is underlined (from word-boundary events).
 - Pages turn automatically (with the active turn animation). A mini player appears at the bottom of the window: play/pause, ±sentence, speed, sleep timer.
 
@@ -211,7 +234,7 @@ Performance targets: first page drawn in < 150 ms after opening; a chapter pagin
 Principle: **offline first, AI is extra.** Everything in §8 works without internet. AI appears as a ✨ section in the popover when online and enabled.
 
 ### 9.1 Provider
-- `AiProvider` trait; v1 implementation: **Claude API** (user's own API key, stored in Credential Manager).
+- `AiProvider` trait; v1 implementation: **Claude API** (user's own API key, stored in the OS keychain: Windows Credential Manager or Linux Secret Service).
 - Model routing: fast, cheap model (`claude-haiku-5-5`) for word meaning and explanations; a stronger model (`claude-sonnet-5-5`) for chapter recaps.
 - Streaming responses (SSE) so text appears as it is generated.
 - Responses are cached in SQLite, keyed by (book, locator, feature) to save cost.
@@ -268,7 +291,7 @@ Migrations are versioned (`refinery` or a hand-rolled `user_version`).
 | M6 | **Page curl & spread** | WGSL curl shader with physics, two-page spread, cover-to-reader zoom transition |
 | M7 | **AI (hybrid)** | Claude provider, word-in-context, explain passage, spoiler-free recap, cache, privacy settings |
 | M8 | **Stats & goals** | Sessions, time-left estimates, daily goal + streaks, yearly shelf |
-| M9 | **Polish & ship** | Animation pass, accessibility (Narrator, keyboard-only, high contrast), installer, file associations, crash reporting |
+| M9 | **Polish & ship** | Animation pass, accessibility (Narrator / Orca, keyboard-only, high contrast), file associations (Windows registry; Linux `.desktop` MimeType), optional installers (MSIX, Flatpak/AppImage), crash reporting |
 
 Deferred backlog: collections & Want to Read, touch/pen gestures, Ask-the-book, local LLM, sync, Blitz fallback renderer.
 
@@ -305,3 +328,4 @@ Deferred backlog: collections & Want to Read, touch/pen gestures, Ask-the-book, 
 2. Paper texture / page-edge stack illusion: subtle realism, or keep it flat and clean?
 3. Minimum Windows version: Windows 10 22H2+ or Windows 11 only? (Mica needs 11.)
 4. Should the paper page-turn sound be on by default?
+5. Linux distribution beyond the tarball: Flatpak (Flathub), AppImage, or an AUR package?

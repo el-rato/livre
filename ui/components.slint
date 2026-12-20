@@ -1,7 +1,28 @@
-import { Theme } from "theme.slint";
+import { Theme, Icons } from "theme.slint";
+
+// An SVG icon tinted to `color`, centered in a `size` × `size` box. In a
+// HorizontalLayout it keeps its size; in a VerticalLayout it fills the width and
+// stays centered.
+export component Icon inherits Rectangle {
+    in property <image> source;
+    in property <length> size: 16px;
+    in property <brush> tint: Theme.text-secondary;
+    min-width: root.size;
+    min-height: root.size;
+    preferred-width: root.size;
+    preferred-height: root.size;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    Image {
+        source: root.source;
+        width: root.size;
+        height: root.size;
+        colorize: root.tint;
+    }
+}
 
 export component SidebarItem inherits Rectangle {
-    in property <string> icon;
+    in property <image> icon;
     in property <string> label;
     in property <bool> selected;
     callback clicked;
@@ -20,13 +41,11 @@ export component SidebarItem inherits Rectangle {
         padding-left: 10px;
         padding-right: 10px;
         spacing: 12px;
-        Text {
-            text: root.icon;
-            font-family: Theme.icon-font;
-            font-size: 16px;
-            color: root.selected ? Theme.accent : Theme.text-secondary;
-            vertical-alignment: center;
-            animate color { duration: Theme.fast; }
+        Icon {
+            source: root.icon;
+            size: 17px;
+            tint: root.selected ? Theme.accent : Theme.text-secondary;
+            animate tint { duration: Theme.fast; }
         }
         Text {
             text: root.label;
@@ -41,7 +60,7 @@ export component SidebarItem inherits Rectangle {
 
 export component PrimaryButton inherits Rectangle {
     in property <string> text;
-    in property <string> icon;
+    in property <image> icon;
     callback clicked;
 
     height: 36px;
@@ -64,12 +83,10 @@ export component PrimaryButton inherits Rectangle {
         padding-left: 18px;
         padding-right: 18px;
         spacing: 8px;
-        if root.icon != "": Text {
-            text: root.icon;
-            font-family: Theme.icon-font;
-            font-size: 13px;
-            color: Theme.on-accent;
-            vertical-alignment: center;
+        if root.icon.width > 0: Icon {
+            source: root.icon;
+            size: 15px;
+            tint: Theme.on-accent;
         }
         Text {
             text: root.text;
@@ -83,7 +100,7 @@ export component PrimaryButton inherits Rectangle {
 
 // Centered icon + title + message, with optional actions as children.
 export component EmptyState inherits VerticalLayout {
-    in property <string> icon;
+    in property <image> icon;
     in property <string> title;
     in property <string> message;
 
@@ -91,12 +108,10 @@ export component EmptyState inherits VerticalLayout {
     spacing: 10px;
     padding: 24px;
 
-    Text {
-        text: root.icon;
-        font-family: Theme.icon-font;
-        font-size: 52px;
-        color: Theme.text-tertiary;
-        horizontal-alignment: center;
+    Icon {
+        source: root.icon;
+        size: 48px;
+        tint: Theme.text-tertiary;
     }
     Text {
         text: root.title;
@@ -192,7 +207,7 @@ export component ThemeSwatch inherits VerticalLayout {
 // Quiet text button for secondary actions.
 export component GhostButton inherits Rectangle {
     in property <string> text;
-    in property <string> icon;
+    in property <image> icon;
     callback clicked;
 
     height: 30px;
@@ -209,12 +224,9 @@ export component GhostButton inherits Rectangle {
         padding-left: 10px;
         padding-right: 10px;
         spacing: 6px;
-        if root.icon != "": Text {
-            text: root.icon;
-            font-family: Theme.icon-font;
-            font-size: 12px;
-            color: Theme.text-secondary;
-            vertical-alignment: center;
+        if root.icon.width > 0: Icon {
+            source: root.icon;
+            size: 14px;
         }
         Text {
             text: root.text;
@@ -286,12 +298,9 @@ export component SearchField inherits Rectangle {
         padding-left: 10px;
         padding-right: 10px;
         spacing: 8px;
-        Text {
-            text: "\u{E721}";
-            font-family: Theme.icon-font;
-            font-size: 13px;
-            color: Theme.text-secondary;
-            vertical-alignment: center;
+        Icon {
+            source: Icons.search;
+            size: 14px;
         }
         Rectangle {
             horizontal-stretch: 1;
@@ -314,12 +323,9 @@ export component SearchField inherits Rectangle {
                 edited => { root.edited(self.text); }
             }
         }
-        if root.text != "": Text {
-            text: "\u{E711}";
-            font-family: Theme.icon-font;
-            font-size: 10px;
-            color: Theme.text-secondary;
-            vertical-alignment: center;
+        if root.text != "": Icon {
+            source: Icons.clear;
+            size: 13px;
             TouchArea {
                 mouse-cursor: pointer;
                 clicked => {
