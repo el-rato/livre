@@ -9,6 +9,8 @@ publish = false
 
 [dependencies]
 parley.workspace = true
+# Only for its `fontconfig-dlopen` feature (see the workspace Cargo.toml).
+fontique.workspace = true
 quick-xml.workspace = true
 html5ever.workspace = true
 markup5ever_rcdom.workspace = true
