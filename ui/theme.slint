@@ -22,6 +22,8 @@ export global Theme {
     out property <color> background: dark ? #1c1c1e : paper ? #f8f1e3 : #ffffff;
     out property <color> surface: dark ? #242426 : paper ? #efe6d2 : #f5f5f7;
     out property <color> card: dark ? #2c2c2e : paper ? #fbf6ea : #ffffff;
+    // Something lying on a control, like a segmented picker's thumb.
+    out property <color> raised: dark ? #636366 : #ffffff;
     out property <color> separator: dark ? #3a3a3c : paper ? #e0d4bc : #e5e5ea;
     out property <color> hover: dark ? #ffffff10 : #0000000a;
 
@@ -53,6 +55,8 @@ export global Icons {
     out property <image> library: @image-url("../assets/icons/library.svg");
     out property <image> document: @image-url("../assets/icons/file-text.svg");
     out property <image> highlight: @image-url("../assets/icons/highlighter.svg");
+    out property <image> stats: @image-url("../assets/icons/chart-column.svg");
+    out property <image> flame: @image-url("../assets/icons/flame.svg");
     out property <image> settings: @image-url("../assets/icons/settings.svg");
     out property <image> add: @image-url("../assets/icons/plus.svg");
     out property <image> book: @image-url("../assets/icons/book-open.svg");
@@ -73,4 +77,5 @@ export global Icons {
     out property <image> timer: @image-url("../assets/icons/timer.svg");
     out property <image> chevron-up: @image-url("../assets/icons/chevron-up.svg");
     out property <image> chevron-down: @image-url("../assets/icons/chevron-down.svg");
+    out property <image> sparkles: @image-url("../assets/icons/sparkles.svg");
 }

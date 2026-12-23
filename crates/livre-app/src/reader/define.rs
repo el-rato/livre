@@ -2,13 +2,15 @@
 //!
 //! The dictionary (Open English WordNet) is downloaded the first time it's
 //! needed and indexed into `<data>/dict/`; lookups run off the UI thread.
+//! The text around the selection goes along, so the meaning that fits the
+//! sentence comes first.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use livre_core::AppPaths;
-use livre_dict::{Dictionary, Entry};
+use livre_dict::{Definition, Dictionary, Entry};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use super::{Reader, Shared, with_reader};
@@ -100,41 +102,73 @@ fn prepare(paths: &AppPaths, status: &dyn Fn(String)) -> Result<Dictionary, Stri
     Dictionary::open(&db).map_err(|err| err.to_string())
 }
 
-fn rows(entries: &[Entry]) -> Vec<DefineRow> {
-    let mut out = Vec::new();
-    for e in entries {
-        out.push(DefineRow {
-            header: e.lemma.clone().into(),
-            pos: e.pos.label().into(),
-            ..Default::default()
-        });
-        for (i, s) in e.senses.iter().take(8).enumerate() {
-            out.push(DefineRow {
-                number: i as i32 + 1,
-                definition: s.definition.clone().into(),
-                example: s
-                    .examples
-                    .first()
-                    .map(|x| format!("“{x}”"))
-                    .unwrap_or_default()
-                    .into(),
-                synonyms: s
-                    .synonyms
-                    .iter()
-                    .take(5)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
-                    .into(),
-                ..Default::default()
-            });
-        }
+fn header(e: &Entry) -> DefineRow {
+    DefineRow {
+        header: e.lemma.clone().into(),
+        pos: e.pos.label().into(),
+        ..Default::default()
     }
-    out
 }
 
-/// Show `text` in the UI's define card (status line, or the entries).
-fn show(token: u64, status: Option<String>, entries: Option<Vec<Entry>>) {
+/// The card's rows, and the line above them (empty for none).
+fn rows(found: &Definition) -> (Vec<DefineRow>, String) {
+    let mut out = Vec::new();
+    match found {
+        Definition::Term { entries, .. } if entries.is_empty() => {
+            return (out, "Not in the dictionary.".into());
+        }
+        Definition::Term { entries, fits } => {
+            for (n, e) in entries.iter().enumerate() {
+                out.push(header(e));
+                for (i, s) in e.senses.iter().take(8).enumerate() {
+                    let synonyms: Vec<_> = s.synonyms.iter().take(5).cloned().collect();
+                    out.push(DefineRow {
+                        number: i as i32 + 1,
+                        // Only worth saying when there was a choice.
+                        best: *fits
+                            && n == 0
+                            && i == 0
+                            && (entries.len() > 1 || e.senses.len() > 1),
+                        definition: s.definition.clone().into(),
+                        example: s
+                            .examples
+                            .first()
+                            .map(|x| format!("“{x}”"))
+                            .unwrap_or_default()
+                            .into(),
+                        synonyms: synonyms.join(", ").into(),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        Definition::Passage { parts, .. } if parts.is_empty() => {
+            return (out, "None of these words are in the dictionary.".into());
+        }
+        Definition::Passage { parts, more } => {
+            for e in parts {
+                out.push(header(e));
+                out.push(DefineRow {
+                    definition: e.senses[0].definition.clone().into(),
+                    ..Default::default()
+                });
+            }
+            let status = if *more {
+                format!(
+                    "The first {} words, with a best guess at each meaning here:",
+                    livre_dict::MAX_PARTS
+                )
+            } else {
+                "Word by word, with a best guess at each meaning here:".into()
+            };
+            return (out, status);
+        }
+    }
+    (out, String::new())
+}
+
+/// Show a status line, or what was found, in the define card.
+fn show(token: u64, found: Result<Definition, String>) {
     let _ = slint::invoke_from_event_loop(move || {
         with_reader(|me| {
             if me.define_token != token {
@@ -142,15 +176,13 @@ fn show(token: u64, status: Option<String>, entries: Option<Vec<Entry>>) {
             }
             let Some(ui) = me.weak.upgrade() else { return };
             let state = ui.global::<ReaderState>();
-            if let Some(entries) = entries {
-                state.set_define_status(if entries.is_empty() {
-                    "No definition found.".into()
-                } else {
-                    "".into()
-                });
-                state.set_define_rows(ModelRc::new(VecModel::from(rows(&entries))));
-            } else if let Some(status) = status {
-                state.set_define_status(status.into());
+            match found {
+                Ok(found) => {
+                    let (rows, status) = rows(&found);
+                    state.set_define_status(status.into());
+                    state.set_define_rows(ModelRc::new(VecModel::from(rows)));
+                }
+                Err(status) => state.set_define_status(status.into()),
             }
         });
     });
@@ -162,6 +194,7 @@ pub(super) fn install(ui: &crate::AppWindow, reader: &Shared) {
     state.on_define_selection(move || Reader::define(&r));
     let r = reader.clone();
     state.on_close_define(move || {
+        crate::ai::with(|s| s.cancel(crate::ai::Slot::Word));
         if let Some(ui) = r.borrow().weak.upgrade() {
             ui.global::<ReaderState>().set_define_open(false);
         }
@@ -174,32 +207,35 @@ impl Reader {
         let Some(text) = me.selected_text() else {
             return;
         };
-        let word: String = text
-            .split_whitespace()
-            .take(4)
-            .collect::<Vec<_>>()
-            .join(" ");
+        // All of it, on one line.
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         let Some(ui) = me.weak.upgrade() else { return };
         let state = ui.global::<ReaderState>();
         me.define_token += 1;
         let token = me.define_token;
         state.set_popover(0);
-        state.set_define_word(
-            word.trim_matches(|c: char| !c.is_alphanumeric())
-                .to_string()
-                .into(),
-        );
+        let passage = text.split_whitespace().count() > super::assist::PHRASE_WORDS;
+        let shown = if passage {
+            text.as_str()
+        } else {
+            text.trim_matches(|c: char| !c.is_alphanumeric())
+        };
+        state.set_define_word(shown.into());
+        state.set_define_passage(passage);
         state.set_define_rows(ModelRc::default());
         state.set_define_status("Looking up…".into());
         state.set_define_open(true);
+        crate::ai::with(|s| s.cancel(crate::ai::Slot::Explain));
+        me.define_in_context(shown);
+        let around = me.notes.around.clone();
         let paths = me.paths.clone();
         let spawned = std::thread::Builder::new()
             .name("define".into())
             .spawn(move || {
-                let status = |s: String| show(token, Some(s), None);
+                let status = |s: String| show(token, Err(s));
                 match prepare(&paths, &status) {
-                    Ok(dict) => match dict.lookup(&word) {
-                        Ok(entries) => show(token, None, Some(entries)),
+                    Ok(dict) => match dict.define(&text, &around.before, &around.after) {
+                        Ok(found) => show(token, Ok(found)),
                         Err(err) => status(format!("Couldn't look that up: {err}")),
                     },
                     Err(text) => {

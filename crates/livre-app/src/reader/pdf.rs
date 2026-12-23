@@ -19,7 +19,7 @@ use livre_pdf::reflow::{PageText, Region};
 use livre_pdf::{OutlineEntry, PageImage, PdfDocument};
 use livre_render::Theme;
 
-use super::{Labels, PageBuf, PageSource, Pos};
+use super::{Labels, PageBuf, PageSource, Place, Pos};
 
 /// Page margins in logical px: sides, top, bottom (the footer sits in it).
 const MARGIN_X: f32 = 44.0;
@@ -567,6 +567,12 @@ impl PageSource for PdfSource {
                 n => format!("{n} pages left {in_what}"),
             },
             toc_current: section,
+            place: Some(Place {
+                page,
+                total,
+                chapter_left: (in_what == "in section").then_some(left),
+                last: shown_last + 1 >= total,
+            }),
         }
     }
 

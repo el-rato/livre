@@ -19,6 +19,7 @@ livre-pdf.workspace = true
 livre-render.workspace = true
 livre-dict.workspace = true
 livre-tts.workspace = true
+livre-ai.workspace = true
 ureq.workspace = true
 image.workspace = true
 rfd.workspace = true

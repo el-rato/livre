@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use livre_core::{Annotation, AnnotationKind, HighlightColor, Library, Locator, NewAnnotation};
 use livre_layout::{Chapter, Rect};
@@ -21,13 +22,22 @@ use crate::{NoteItem, PageRect, ReaderState};
 /// file replaced by another edition).
 const FIND_WINDOW: usize = 6000;
 
+/// Longest time between the presses of a double or triple click.
+const MULTI_CLICK: Duration = Duration::from_millis(400);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SelectPhase {
     Start,
     Move,
     End,
-    /// A double click: the word under the pointer.
+    /// A double click: the word under the pointer. Dragging on from it
+    /// always keeps that word.
     Word,
+    /// A triple click: the paragraph under the pointer.
+    Paragraph,
+    /// A handle was taken hold of: the first end moves, or the last.
+    GrabStart,
+    GrabEnd,
 }
 
 pub(super) enum NoteCmd {
@@ -57,18 +67,21 @@ pub(super) enum NoteCmd {
 /// The text selection, on one page.
 pub(super) struct Selection {
     pos: Pos,
-    anchor: usize,
+    /// Where it began: a point, or the word or paragraph clicked, which
+    /// stays selected whichever way it grows.
+    anchor: Range<usize>,
+    /// The end that moves.
     focus: usize,
 }
 
 impl Selection {
     fn range(&self) -> Range<usize> {
-        self.anchor.min(self.focus)..self.anchor.max(self.focus)
+        self.anchor.start.min(self.focus)..self.anchor.end.max(self.focus)
     }
 
     /// Where it starts: (section, offset).
     pub(super) fn start(&self) -> (usize, usize) {
-        (self.pos.0, self.anchor.min(self.focus))
+        (self.pos.0, self.range().start)
     }
 }
 
@@ -76,8 +89,37 @@ impl Selection {
 pub(super) struct SelectionInfo {
     rects: Vec<Rect>,
     text: String,
+    /// The text around it, for Define and AI answers. Only once the pointer
+    /// is up.
+    around: Around,
     /// The pointer is up: show the popover.
     done: bool,
+}
+
+/// The text on either side of a selection or highlight.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Around {
+    pub(super) before: String,
+    pub(super) after: String,
+}
+
+/// The text around `range` in `text`: about half before, half after, up to
+/// `livre_ai::CONTEXT_WORDS` words with the selection itself.
+fn context_around(text: &str, range: Range<usize>) -> Around {
+    let floor = |mut i: usize| {
+        i = i.min(text.len());
+        while !text.is_char_boundary(i) {
+            i -= 1;
+        }
+        i
+    };
+    let (a, b) = (floor(range.start), floor(range.end).max(floor(range.start)));
+    let selected = text[a..b].split_whitespace().count();
+    let side = livre_ai::CONTEXT_WORDS.saturating_sub(selected) / 2;
+    Around {
+        before: livre_ai::last_words(&text[..a], side).to_string(),
+        after: livre_ai::first_words(&text[b..], side).to_string(),
+    }
 }
 
 /// A highlight on the page shown, for clicks.
@@ -86,6 +128,7 @@ pub(super) struct NoteHit {
     id: i64,
     rects: Vec<Rect>,
     color: Option<HighlightColor>,
+    around: Around,
 }
 
 /// Worker state for annotations.
@@ -158,7 +201,33 @@ fn snap_to_words(chapter: &Chapter, range: Range<usize>) -> Range<usize> {
     } else {
         range.end
     };
-    start..end
+    // No spaces hanging off the ends.
+    let text = chapter.slice(start..end);
+    let lead = text.len() - text.trim_start().len();
+    let len = text.trim().len();
+    start + lead..start + lead + len
+}
+
+/// `sel` with one end (`first`, or the last) let go to follow the pointer.
+/// The word at the other end stays, so it can't be dragged away to nothing.
+fn grab(chapter: &Chapter, sel: &Selection, first: bool) -> Selection {
+    let range = snap_to_words(chapter, sel.range());
+    let (kept, focus) = if first {
+        let word = chapter.word_at(range.end.saturating_sub(1));
+        (word.start.max(range.start)..range.end, range.start)
+    } else {
+        let word = chapter.word_at(range.start);
+        (
+            range.start..word.end.clamp(range.start, range.end),
+            range.end,
+        )
+    };
+    Selection {
+        pos: sel.pos,
+        // A lone dash or the like: keep it all rather than nothing.
+        anchor: if kept.is_empty() { range } else { kept },
+        focus,
+    }
 }
 
 fn luma(c: [u8; 4]) -> f32 {
@@ -265,6 +334,7 @@ impl Worker {
                 id: a.id,
                 rects: hit_rects,
                 color: a.color,
+                around: context_around(&chapter.text, range.clone()),
             });
         }
         (marks, hits)
@@ -300,6 +370,7 @@ impl Worker {
                 (self.send)(Msg::Selection(Some(SelectionInfo {
                     rects: Vec::new(),
                     text: String::new(),
+                    around: Around::default(),
                     done: false,
                 })));
             }
@@ -307,7 +378,12 @@ impl Worker {
         }
         let info = SelectionInfo {
             rects: chapter.range_rects(pos.1, range.clone()),
-            text: chapter.slice(range).to_string(),
+            text: chapter.slice(range.clone()).to_string(),
+            around: if done {
+                context_around(&chapter.text, range)
+            } else {
+                Around::default()
+            },
             done,
         };
         (self.send)(Msg::Selection(Some(info)));
@@ -386,12 +462,18 @@ impl Worker {
                 let Some(at) = chapter.offset_at(pos.1, x, y) else {
                     return;
                 };
-                let word = chapter.word_at(at);
+                let begin = |anchor: Range<usize>| {
+                    (!anchor.is_empty()).then_some(Selection {
+                        pos,
+                        focus: anchor.start,
+                        anchor,
+                    })
+                };
                 match phase {
                     SelectPhase::Start => {
                         self.notes.selection = Some(Selection {
                             pos,
-                            anchor: at,
+                            anchor: at..at,
                             focus: at,
                         });
                     }
@@ -399,18 +481,23 @@ impl Worker {
                         Some(sel) if sel.pos == pos => sel.focus = at,
                         _ => return,
                     },
-                    SelectPhase::Word => {
-                        self.notes.selection = (!word.is_empty()).then_some(Selection {
-                            pos,
-                            anchor: word.start,
-                            focus: word.end,
-                        });
+                    SelectPhase::Word => self.notes.selection = begin(chapter.word_at(at)),
+                    SelectPhase::Paragraph => {
+                        self.notes.selection = begin(chapter.paragraph_at(at));
+                    }
+                    SelectPhase::GrabStart | SelectPhase::GrabEnd => {
+                        let Some(sel) = &mut self.notes.selection else {
+                            return;
+                        };
+                        *sel = grab(chapter, sel, phase == SelectPhase::GrabStart);
                     }
                 }
-                self.send_selection(matches!(phase, SelectPhase::End | SelectPhase::Word));
+                self.send_selection(phase == SelectPhase::End);
             }
             NoteCmd::ClearSelection => {
                 self.notes.selection = None;
+                // Also undoes a drag still on its way to the screen.
+                (self.send)(Msg::Selection(None));
             }
             NoteCmd::Highlight(color) => {
                 if self.highlight_selection(color).is_some() {
@@ -521,13 +608,36 @@ impl Worker {
 // UI side
 // ---------------------------------------------------------------------------
 
+/// Counts presses close together in time and place.
+#[derive(Default)]
+struct Presses {
+    last: Option<(Instant, f32, f32)>,
+    count: i32,
+}
+
+impl Presses {
+    /// 1 for a single press, 2 for a double, 3 for a triple, then again.
+    fn press(&mut self, now: Instant, x: f32, y: f32) -> i32 {
+        let again = self.last.is_some_and(|(at, px, py)| {
+            now.duration_since(at) < MULTI_CLICK && (x - px).abs() < 6.0 && (y - py).abs() < 6.0
+        });
+        self.count = if again { self.count % 3 + 1 } else { 1 };
+        self.last = Some((now, x, y));
+        self.count
+    }
+}
+
 /// UI state for annotations.
 #[derive(Default)]
 pub(super) struct NotesUi {
     /// The selection's text, once the pointer is up.
     selection: Option<String>,
+    /// The text around the selection, or the highlight clicked.
+    pub(super) around: Around,
     /// Highlights on the current page.
     pub(super) hits: Vec<NoteHit>,
+    /// The last presses, to tell double and triple clicks.
+    presses: Presses,
     /// The highlight the popover or note editor is about.
     active: Option<i64>,
     all: Vec<Annotation>,
@@ -541,7 +651,7 @@ pub(super) struct NotesUi {
     bookmarks: Rc<VecModel<NoteItem>>,
 }
 
-fn page_rect(r: &Rect) -> PageRect {
+pub(super) fn page_rect(r: &Rect) -> PageRect {
     PageRect {
         x: r.x,
         y: r.y,
@@ -594,14 +704,24 @@ pub(super) fn install(ui: &crate::AppWindow, reader: &Shared) {
             0 => SelectPhase::Start,
             1 => SelectPhase::Move,
             2 => SelectPhase::End,
-            _ => SelectPhase::Word,
+            3 => SelectPhase::Word,
+            4 => SelectPhase::Paragraph,
+            5 => SelectPhase::GrabStart,
+            _ => SelectPhase::GrabEnd,
         };
         let mut me = r.borrow_mut();
-        if phase == SelectPhase::Start || phase == SelectPhase::Word {
-            me.close_popover();
+        match phase {
+            SelectPhase::Start | SelectPhase::Word | SelectPhase::Paragraph => me.close_popover(),
+            // Out of the way while the selection changes.
+            _ => {
+                me.hide_popover();
+                me.close_cards();
+            }
         }
         me.send(Cmd::Note(NoteCmd::Select { phase, x, y }));
     });
+    let r = reader.clone();
+    state.on_press(move |x, y| r.borrow_mut().notes.presses.press(Instant::now(), x, y));
     let r = reader.clone();
     state.on_page_click(move |x, y| r.borrow_mut().page_click(x, y));
     let r = reader.clone();
@@ -762,14 +882,20 @@ impl Reader {
                 self.notes.sel_rects.set_vec(Vec::new());
                 if self.notes.active.is_none() {
                     state.set_popover(0);
+                    self.close_cards();
                 }
             }
             Msg::Selection(Some(info)) => {
+                if let (Some(a), Some(b)) = (info.rects.first(), info.rects.last()) {
+                    state.set_selection_first(page_rect(a));
+                    state.set_selection_last(page_rect(b));
+                }
                 self.notes
                     .sel_rects
                     .set_vec(info.rects.iter().map(page_rect).collect::<Vec<_>>());
                 if info.done {
                     self.notes.selection = Some(info.text);
+                    self.notes.around = info.around;
                     self.notes.active = None;
                     if let Some(b) = bounds(&info.rects) {
                         self.show_popover(state, 1, b, -1);
@@ -799,9 +925,22 @@ impl Reader {
         }
     }
 
-    /// Close the popover, and drop the selection with it.
+    /// Close the dictionary and Explain cards: they're about a selection or
+    /// highlight, and go when it does.
+    fn close_cards(&self) {
+        if let Some(ui) = self.weak.upgrade() {
+            ui.global::<ReaderState>().set_define_open(false);
+        }
+        crate::ai::with(|s| {
+            s.cancel(crate::ai::Slot::Word);
+            s.cancel(crate::ai::Slot::Explain);
+        });
+    }
+
+    /// Close the popover and cards, and drop the selection with them.
     pub(super) fn close_popover(&mut self) {
         self.hide_popover();
+        self.close_cards();
         self.notes.active = None;
         if self.notes.selection.is_some() || self.notes.sel_rects.row_count() > 0 {
             self.clear_selection();
@@ -813,22 +952,20 @@ impl Reader {
         self.notes.sel_rects.set_vec(Vec::new());
         self.notes.active = None;
         self.hide_popover();
+        self.close_cards();
         self.send(Cmd::Note(NoteCmd::ClearSelection));
     }
 
-    /// A click in the middle of the page: true if it was about a highlight
-    /// (or closed the popover), false to toggle the controls.
+    /// A click on the page: true if it was about a highlight (or closed what
+    /// was open), false to turn the page or toggle the controls.
     fn page_click(&mut self, x: f32, y: f32) -> bool {
         let Some(ui) = self.weak.upgrade() else {
             return false;
         };
         let state = ui.global::<ReaderState>();
-        if state.get_define_open() {
-            state.set_define_open(false);
-            self.close_popover();
-            return true;
-        }
-        if state.get_popover() != 0 || self.notes.sel_rects.row_count() > 0 {
+        let card =
+            state.get_define_open() || ui.global::<crate::AiState>().get_explain_answer().visible;
+        if card || state.get_popover() != 0 || self.notes.sel_rects.row_count() > 0 {
             self.close_popover();
             return true;
         }
@@ -850,6 +987,7 @@ impl Reader {
             .cloned();
         let Some(hit) = hit else { return false };
         self.notes.active = Some(hit.id);
+        self.notes.around = hit.around;
         // The highlight's own lines, not the note dot.
         let text_rects: Vec<Rect> = hit.rects.iter().filter(|r| r.h > 12.0).copied().collect();
         let at = bounds(if text_rects.is_empty() {
@@ -869,6 +1007,7 @@ impl Reader {
             return;
         };
         self.notes.active = Some(id);
+        self.notes.around = Around::default();
         let state = ui.global::<ReaderState>();
         state.set_popover(0);
         state.set_note_text(note.into());
@@ -1024,5 +1163,31 @@ mod tests {
         // Gone: the old place, clamped to the text.
         assert_eq!(find_text(text, "five", 30..34), 30..34);
         assert_eq!(find_text(text, "five", 40..44), 34..34);
+    }
+
+    #[test]
+    fn counts_double_and_triple_clicks() {
+        let mut p = Presses::default();
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        assert_eq!(p.press(t, 10.0, 10.0), 1);
+        assert_eq!(p.press(t + ms(150), 12.0, 10.0), 2);
+        assert_eq!(p.press(t + ms(300), 12.0, 10.0), 3);
+        assert_eq!(p.press(t + ms(450), 12.0, 10.0), 1);
+        // Too far, too late.
+        assert_eq!(p.press(t + ms(500), 40.0, 10.0), 1);
+        assert_eq!(p.press(t + ms(1000), 40.0, 10.0), 1);
+    }
+
+    #[test]
+    fn a_selection_keeps_the_word_it_grew_from() {
+        let sel = |focus| Selection {
+            pos: (0, 0),
+            anchor: 10..15,
+            focus,
+        };
+        assert_eq!(sel(12).range(), 10..15);
+        assert_eq!(sel(3).range(), 3..15);
+        assert_eq!(sel(30).range(), 10..30);
     }
 }

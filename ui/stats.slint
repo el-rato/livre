@@ -1,0 +1,550 @@
+// Reading stats and the daily goal (spec §10).
+import { Theme, Icons } from "theme.slint";
+import { EmptyState, FocusRing, GhostButton, Icon, PageHeader, PageScroll, ScrollBar } from "components.slint";
+import { BookItem, BookRow } from "books.slint";
+
+// One bar of a chart.
+export struct StatBar {
+    label: string,
+    fraction: float, // of the chart's height
+    value: string,
+    current: bool,
+}
+
+export global StatsState {
+    // Filled from Rust.
+    in-out property <int> goal-minutes: 10;
+    in-out property <int> today-minutes;
+    in-out property <float> goal-fraction;
+    in-out property <bool> goal-met;
+    in-out property <int> streak;
+    in-out property <int> longest;
+    in-out property <[StatBar]> days;
+    in-out property <float> goal-line; // the goal's height in `days`
+    in-out property <[StatBar]> weeks;
+    in-out property <string> days-note;
+    in-out property <string> weeks-note;
+    in-out property <bool> has-data;
+    in-out property <string> total-time;
+    in-out property <string> pages-per-session;
+    in-out property <string> year;
+
+    callback change-goal(int); // +1 · -1
+
+    // Good news: the daily goal was met, or a book was finished.
+    out property <bool> celebrating;
+    out property <string> news-title;
+    out property <string> news-detail;
+    out property <int> news-count;
+    public function celebrate(title: string, detail: string) {
+        self.news-title = title;
+        self.news-detail = detail;
+        self.news-count += 1;
+        self.celebrating = true;
+    }
+    public function celebrated() {
+        self.celebrating = false;
+    }
+
+    out property <string> streak-text: streak == 0 ? "No streak yet" : streak == 1 ? "1-day streak" : streak + "-day streak";
+}
+
+// Progress toward the goal, clockwise from the top.
+export component GoalRing inherits Rectangle {
+    in property <float> fraction;
+    in property <length> thickness: 5px;
+    property <length> r: (self.width - thickness) / 2;
+    property <angle> end: max(0, min(0.9999, fraction)) * 360deg;
+
+    Rectangle {
+        border-radius: self.width / 2;
+        border-width: root.thickness;
+        border-color: Theme.text.with-alpha(0.12);
+    }
+    if root.fraction > 0: Path {
+        width: root.width;
+        height: root.height;
+        // Slint fits the viewbox inside half a stroke width on each side.
+        viewbox-width: 2 * root.r / 1px;
+        viewbox-height: 2 * root.r / 1px;
+        stroke: Theme.accent;
+        stroke-width: root.thickness;
+        stroke-line-cap: round;
+        MoveTo {
+            x: root.r / 1px;
+            y: 0;
+        }
+        ArcTo {
+            x: root.r / 1px * (1 + Math.sin(root.end));
+            y: root.r / 1px * (1 - Math.cos(root.end));
+            radius-x: root.r / 1px;
+            radius-y: root.r / 1px;
+            large-arc: root.end > 180deg;
+            sweep: true;
+        }
+    }
+    @children
+}
+
+// Home, top right: today's reading at a glance. Opens the Stats page.
+export component GoalChip inherits Rectangle {
+    callback clicked();
+    height: 56px;
+    horizontal-stretch: 0;
+    border-radius: 14px;
+    background: touch.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.fast; easing: ease-out; }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    FocusRing {
+        radius: root.border-radius;
+        gap: 0px;
+        activated => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding: 8px;
+        padding-right: 14px;
+        spacing: 12px;
+        GoalRing {
+            width: 40px;
+            height: 40px;
+            fraction: StatsState.goal-fraction;
+            Icon {
+                source: StatsState.goal-met ? Icons.check : Icons.book;
+                size: 15px;
+                tint: StatsState.goal-met ? Theme.accent : Theme.text-secondary;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: StatsState.goal-met ? "Goal met today" : StatsState.today-minutes + " of " + StatsState.goal-minutes + " min";
+                font-size: 13px;
+                font-weight: 600;
+                color: Theme.text;
+            }
+            Text {
+                text: StatsState.streak-text;
+                font-size: 12px;
+                color: Theme.text-secondary;
+            }
+        }
+    }
+}
+
+component Card inherits Rectangle {
+    border-radius: Theme.radius-large;
+    background: Theme.surface;
+}
+
+component StatTile inherits Card {
+    in property <bool> compact; // narrow window
+    in property <image> icon;
+    in property <color> icon-tint: Theme.accent;
+    in property <string> value;
+    in property <string> label;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 3px;
+        alignment: center;
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            if root.icon.width > 0: Icon {
+                source: root.icon;
+                size: 18px;
+                tint: root.icon-tint;
+            }
+            Text {
+                text: root.value;
+                font-size: root.compact ? 16px : 20px;
+                font-weight: 700;
+                color: Theme.text;
+            }
+        }
+        Text {
+            text: root.label;
+            font-size: 12px;
+            color: Theme.text-secondary;
+            overflow: elide;
+        }
+    }
+}
+
+// Reading time in bars, each with its value on top.
+component BarChart inherits Card {
+    in property <string> title;
+    in property <[StatBar]> bars;
+    in property <string> note; // the chart in one number
+    in property <float> goal-line; // 0: none
+    in property <float> grow: 1; // 0..1: the bars rise as the page opens
+    height: 222px;
+
+    property <length> plot-x: 18px;
+    property <length> plot-y: 66px;
+    // Room for "Goal" at the end of its line.
+    property <length> plot-width: self.width - 2 * plot-x - (goal-line > 0 ? 34px : 0px);
+    property <length> plot-height: 114px;
+    property <length> slot: plot-width / max(1, bars.length);
+
+    Text {
+        x: 18px;
+        y: 16px;
+        text: root.title;
+        font-size: 14px;
+        font-weight: 600;
+        color: Theme.text;
+    }
+
+    if root.goal-line > 0: Rectangle {
+        x: root.plot-x;
+        y: root.plot-y + root.plot-height * (1 - root.goal-line);
+        width: root.plot-width;
+        height: 1px;
+        background: Theme.text.with-alpha(0.22);
+    }
+    if root.goal-line > 0: Text {
+        x: root.plot-x + root.plot-width + 6px;
+        y: root.plot-y + root.plot-height * (1 - root.goal-line) - self.height / 2;
+        text: "Goal";
+        font-size: 11px;
+        color: Theme.text-secondary;
+    }
+    Text {
+        x: root.width - self.width - 18px;
+        y: 18px;
+        text: root.note;
+        font-size: 12px;
+        color: Theme.text-secondary;
+    }
+
+    for bar[i] in root.bars: Rectangle {
+        x: root.plot-x + i * root.slot;
+        y: root.plot-y - 20px;
+        width: root.slot;
+        height: root.plot-height + 48px;
+        property <length> bar-height: bar.fraction <= 0 ? 0px : max(4px, root.plot-height * bar.fraction) * root.grow;
+
+        column := Rectangle {
+            width: min(24px, root.slot * 0.55);
+            height: parent.bar-height;
+            y: 20px + root.plot-height - self.height;
+            border-top-left-radius: min(4px, self.height);
+            border-top-right-radius: min(4px, self.height);
+            background: touch.has-hover ? Theme.accent.darker(0.12) : Theme.accent;
+            animate background { duration: Theme.fast; }
+        }
+        // Keeps the goal line from striking through the value.
+        if bar.value != "": Rectangle {
+            y: value.y;
+            width: value.width + 6px;
+            height: value.height;
+            background: Theme.surface;
+        }
+        value := Text {
+            y: column.y - self.height - 3px;
+            text: bar.value;
+            font-size: 11px;
+            font-weight: touch.has-hover || bar.current ? 600 : 400;
+            color: touch.has-hover || bar.current ? Theme.text : Theme.text-secondary;
+        }
+        Text {
+            y: 20px + root.plot-height + 8px;
+            text: bar.label;
+            // Narrow windows: every other label.
+            visible: root.slot >= 42px || Math.mod(root.bars.length - 1 - i, 2) == 0;
+            font-size: 11px;
+            font-weight: bar.current ? 600 : 400;
+            color: bar.current ? Theme.text : Theme.text-secondary;
+        }
+        touch := TouchArea { }
+    }
+    // Baseline
+    Rectangle {
+        x: root.plot-x;
+        y: root.plot-y + root.plot-height;
+        width: root.plot-width;
+        height: 1px;
+        background: Theme.separator;
+    }
+}
+
+export component StatsPage inherits Rectangle {
+    in property <[BookItem]> finished-books;
+    in property <bool> active;
+    callback open(int);
+
+    // The ring fills and the bars rise when the page opens.
+    property <float> grow: root.active ? 1 : 0;
+    animate grow { duration: 600ms; easing: ease-out-quad; }
+
+    property <length> content-width: root.width - 72px;
+    property <length> tile-width: (root.content-width - 320px - 32px) / 2;
+    property <length> chart-width: (root.content-width - 16px) / 2;
+
+    property <int> shelf-request;
+    public function focus-books() {
+        root.shelf-request += 1;
+    }
+    public function scroll-by(pages: float) {
+        scroll.scroll-by(pages * scroll.height);
+    }
+
+    scroll := PageScroll {
+        active: root.active;
+
+        VerticalLayout {
+            padding: 36px;
+            alignment: start;
+            spacing: 18px;
+
+            PageHeader { title: "Reading Stats"; }
+
+            HorizontalLayout {
+                spacing: 16px;
+                Card {
+                    width: 320px;
+                    height: 176px;
+                    HorizontalLayout {
+                        padding: 22px;
+                        spacing: 22px;
+                        VerticalLayout {
+                            alignment: center;
+                            GoalRing {
+                                width: 128px;
+                                height: 128px;
+                                thickness: 11px;
+                                fraction: StatsState.goal-fraction * root.grow;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Text {
+                                        text: StatsState.today-minutes;
+                                        font-size: 32px;
+                                        font-weight: 700;
+                                        color: Theme.text;
+                                        horizontal-alignment: center;
+                                    }
+                                    Text {
+                                        text: "min today";
+                                        font-size: 12px;
+                                        color: Theme.text-secondary;
+                                        horizontal-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 6px;
+                            Text {
+                                text: "Daily goal";
+                                font-size: 14px;
+                                font-weight: 600;
+                                color: Theme.text;
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: 4px;
+                                GhostButton {
+                                    text: "−";
+                                    clicked => { StatsState.change-goal(-1); }
+                                }
+                                Text {
+                                    text: StatsState.goal-minutes + " min";
+                                    min-width: 56px;
+                                    font-size: 14px;
+                                    font-weight: 600;
+                                    color: Theme.text;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                GhostButton {
+                                    text: "+";
+                                    clicked => { StatsState.change-goal(1); }
+                                }
+                            }
+                            Text {
+                                text: StatsState.goal-met ? "Met today. Well read!"
+                                    : max(1, StatsState.goal-minutes - StatsState.today-minutes) + " min to go";
+                                font-size: 12px;
+                                color: Theme.text-secondary;
+                            }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    spacing: 16px;
+                    horizontal-stretch: 1;
+                    HorizontalLayout {
+                        spacing: 16px;
+                        StatTile {
+                            compact: root.width < 760px;
+                            width: root.tile-width;
+                            icon: Icons.flame;
+                            icon-tint: StatsState.streak > 0 ? Theme.accent : Theme.text-tertiary;
+                            value: StatsState.streak == 1 ? "1 day" : StatsState.streak + " days";
+                            label: self.compact ? "Streak" : "Current streak";
+                        }
+                        StatTile {
+                            compact: root.width < 760px;
+                            width: root.tile-width;
+                            value: StatsState.longest == 1 ? "1 day" : StatsState.longest + " days";
+                            label: self.compact ? "Longest" : "Longest streak";
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 16px;
+                        StatTile {
+                            compact: root.width < 760px;
+                            width: root.tile-width;
+                            value: StatsState.total-time;
+                            label: self.compact ? "Total" : "Total reading time";
+                        }
+                        StatTile {
+                            compact: root.width < 760px;
+                            width: root.tile-width;
+                            value: StatsState.pages-per-session;
+                            label: self.compact ? "Avg. pages" : "Pages per session";
+                        }
+                    }
+                }
+            }
+
+            if !StatsState.has-data: Card {
+                height: 222px;
+                EmptyState {
+                    icon: Icons.stats;
+                    title: "Your reading, day by day";
+                    message: "Open a book and read for a minute. Your days and weeks will show up here.";
+                }
+            }
+
+            if StatsState.has-data: HorizontalLayout {
+                spacing: 16px;
+                BarChart {
+                    width: root.chart-width;
+                    grow: root.grow;
+                    title: "Last 7 days";
+                    note: StatsState.days-note;
+                    bars: StatsState.days;
+                    goal-line: StatsState.goal-line;
+                }
+                BarChart {
+                    width: root.chart-width;
+                    grow: root.grow;
+                    title: "Per week";
+                    note: StatsState.weeks-note;
+                    bars: StatsState.weeks;
+                }
+            }
+
+            Text {
+                text: "Books Read in " + StatsState.year;
+                font-size: 20px;
+                font-weight: 700;
+                color: Theme.text;
+            }
+            if root.finished-books.length == 0: Text {
+                text: "Books you read to the last page are kept here.";
+                font-size: 13px;
+                color: Theme.text-secondary;
+            }
+            if root.finished-books.length > 0: BookRow {
+                books: root.finished-books;
+                card-width: 116px;
+                page-active: root.active;
+                focus-request: root.shelf-request;
+                open(id) => { root.open(id); }
+            }
+        }
+    }
+    ScrollBar {
+        x: root.width - 9px;
+        offset: -scroll.viewport-y;
+        view: scroll.height;
+        content: scroll.viewport-height;
+    }
+}
+
+// Slides in with good news, wherever you are, and leaves by
+// itself. It never takes clicks or focus.
+export component GoalCelebration inherits Rectangle {
+    property <bool> shown: StatsState.celebrating;
+    property <float> burst: shown ? 1 : 0;
+    // Also runs backwards, unseen: by then the card has faded out.
+    animate burst { duration: 1100ms; delay: 250ms; easing: ease-out-quad; }
+
+    width: card.width;
+    height: 72px;
+    y: root.shown ? 24px : -40px;
+    opacity: root.shown ? 1 : 0;
+    visible: self.opacity > 0;
+    animate y { duration: 420ms; easing: ease-out-back; }
+    animate opacity { duration: Theme.normal; easing: ease-out; }
+
+    // News on top of news gets its full time too.
+    property <int> news-count: StatsState.news-count;
+    changed news-count => { hide.restart(); }
+    hide := Timer {
+        interval: 4.5s;
+        running: root.shown;
+        triggered => { StatsState.celebrated(); }
+    }
+
+    for i in 14: Rectangle {
+        property <angle> direction: i * 360deg / 14;
+        property <length> reach: (Math.mod(i, 2) == 0 ? 104px : 78px) * root.burst;
+        width: Math.mod(i, 3) == 0 ? 7px : 5px;
+        height: self.width;
+        border-radius: self.width / 2;
+        x: 40px + self.reach * Math.cos(self.direction) - self.width / 2;
+        y: root.height / 2 + self.reach * Math.sin(self.direction) - self.height / 2;
+        background: Math.mod(i, 2) == 0 ? Theme.accent : #ffd166;
+        opacity: root.burst <= 0 ? 0 : min(1, (1 - root.burst) * 3); // fade once clear of the card
+    }
+
+    card := Rectangle {
+        width: content.preferred-width;
+        height: root.height;
+        border-radius: self.height / 2;
+        background: Theme.card;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: #00000050;
+        content := HorizontalLayout {
+            padding: 14px;
+            padding-left: 18px;
+            padding-right: 28px;
+            spacing: 14px;
+            GoalRing {
+                width: 44px;
+                height: 44px;
+                fraction: root.burst;
+                Icon {
+                    source: Icons.check;
+                    size: 18px;
+                    tint: Theme.accent;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: StatsState.news-title;
+                    font-size: 15px;
+                    font-weight: 700;
+                    color: Theme.text;
+                }
+                Text {
+                    text: StatsState.news-detail;
+                    font-size: 12px;
+                    color: Theme.text-secondary;
+                }
+            }
+        }
+    }
+}

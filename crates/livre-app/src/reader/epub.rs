@@ -7,7 +7,7 @@ use livre_epub::{EpubBook, resolve_path};
 use livre_layout::{Chapter, LayoutEngine, ReadingStyle, Resources, Viewport};
 use livre_render::{Mark, PageRenderer, RenderedPage, Theme};
 
-use super::{Labels, PageBuf, PageSource, Pos};
+use super::{Labels, PageBuf, PageSource, Place, Pos};
 
 struct EpubResources<'a>(&'a EpubBook);
 
@@ -223,14 +223,19 @@ impl PageSource for EpubSource {
             1 => "1 page left in chapter".to_string(),
             n => format!("{n} pages left in chapter"),
         };
-        let page_label = match self.page_counts() {
-            Some(counts) => {
-                let total: usize = counts.iter().sum();
-                let global = counts[..pos.0].iter().sum::<usize>() + pos.1 + 1;
-                format!("Page {global} of {total}")
+        let place = self.page_counts().map(|counts| {
+            let total: usize = counts.iter().sum();
+            let page = counts[..pos.0].iter().sum::<usize>() + pos.1;
+            Place {
+                page,
+                total,
+                chapter_left: Some(left),
+                last: page + 1 >= total,
             }
-            None => String::new(),
-        };
+        });
+        let page_label = place.map_or_else(String::new, |p| {
+            format!("Page {} of {}", p.page + 1, p.total)
+        });
         let toc_current = self.toc_current(pos);
         let chapter_title = toc_current
             .and_then(|i| self.book.toc.get(i))
@@ -242,6 +247,7 @@ impl PageSource for EpubSource {
             page_label,
             page_hint,
             toc_current,
+            place,
         }
     }
 

@@ -133,11 +133,15 @@ impl PageRenderer {
         };
         for mark in marks.iter().filter(|m| m.style == MarkStyle::Fill) {
             for r in &mark.rects {
-                canvas.fill_rect(
+                // Like a marker's stroke: a little shorter than the line, so
+                // the paper shows between lines.
+                let inset = r.h * 0.07;
+                canvas.fill_ink(
                     r.x * scale,
-                    r.y * scale,
+                    (r.y + inset) * scale,
                     r.w * scale,
-                    r.h * scale,
+                    (r.h - 2.0 * inset) * scale,
+                    3.0 * scale,
                     mark.color,
                 );
             }
@@ -387,6 +391,39 @@ impl Canvas {
         for c in 0..3 {
             let dst = px[c] as u32;
             px[c] = ((color[c] as u32 * alpha + dst * (255 - alpha) + 127) / 255) as u8;
+        }
+    }
+
+    /// A rounded, soft-edged stroke of ink. On light paper it multiplies, as
+    /// ink does (the paper's own colour stays in it); on dark pages, where
+    /// that would vanish, it glows on top.
+    fn fill_ink(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, color: [u8; 4]) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let radius = radius.min(w / 2.0).min(h / 2.0);
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        let (x0, x1) = (x.floor().max(0.0) as u32, (x + w).ceil().max(0.0) as u32);
+        let (y0, y1) = (y.floor().max(0.0) as u32, (y + h).ceil().max(0.0) as u32);
+        for py in y0..y1.min(self.height) {
+            for px in x0..x1.min(self.width) {
+                // Distance to the rounded rectangle's edge gives the coverage.
+                let dx = (px as f32 + 0.5 - cx).abs() - (w / 2.0 - radius);
+                let dy = (py as f32 + 0.5 - cy).abs() - (h / 2.0 - radius);
+                let outside = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - radius;
+                let alpha = (0.5 - outside).clamp(0.0, 1.0) * f32::from(color[3]);
+                let i = ((py * self.width + px) * 4) as usize;
+                let under = &self.rgba[i..i + 3];
+                let luma = under.iter().map(|&c| u32::from(c)).sum::<u32>() / 3;
+                let ink: [u8; 3] = std::array::from_fn(|c| {
+                    if luma < 128 {
+                        color[c]
+                    } else {
+                        (u32::from(color[c]) * u32::from(under[c]) / 255) as u8
+                    }
+                });
+                self.blend(px as i32, py as i32, ink, alpha.round() as u32);
+            }
         }
     }
 

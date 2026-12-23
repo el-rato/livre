@@ -1,19 +1,25 @@
 //! Livre core: domain types, settings, app paths, the book library and its
 //! database. Knows nothing about the UI.
 
+pub mod ai;
 pub mod annotations;
 pub mod db;
 pub mod library;
 pub mod locator;
 pub mod paths;
 pub mod settings;
+pub mod stats;
 pub mod watch;
 
+pub use ai::{AiUsage, CachedAnswer};
 pub use annotations::{Annotation, AnnotationKind, HighlightColor, NewAnnotation};
 pub use library::{
     Book, Format, ImportOutcome, Library, LibraryError, Query, Sort, Source, scan_folder,
 };
 pub use locator::Locator;
 pub use paths::AppPaths;
-pub use settings::{PageTurn, ReaderPrefs, ReaderTheme, Settings, ThemeMode};
+pub use settings::{
+    AiPrefs, AiVendor, PageTurn, ReaderPrefs, ReaderTheme, Settings, StatsPrefs, ThemeMode,
+};
+pub use stats::{Session, Streak, Totals};
 pub use watch::FolderWatcher;

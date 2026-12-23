@@ -1,5 +1,124 @@
 import { Theme, Icons } from "theme.slint";
 
+// Keyboard focus in the library window. Slint drops keyboard input altogether
+// when the focused item is hidden or destroyed, so anything that does that to
+// itself calls `reset()` first, which hands focus back to the window's shell.
+export global KeyNav {
+    // A control inside a scrolling page has focus.
+    in-out property <bool> on-control;
+    // The open book was opened from the keyboard: return to it afterwards.
+    in-out property <bool> opened-by-key;
+    out property <int> reset-tick;
+    out property <int> reveal-tick;
+    out property <length> reveal-y;
+
+    public function reset() {
+        self.reset-tick += 1;
+    }
+    // Ask the visible page to scroll window position `y` to its middle.
+    public function reveal(y: length) {
+        self.reveal-y = y;
+        self.reveal-tick += 1;
+    }
+}
+
+// Makes its parent a Tab stop: Enter or Space activates it, and a ring shows
+// while it has focus. Never focused by clicks, so mouse users don't see it.
+export component FocusRing inherits FocusScope {
+    in property <length> radius: 8px;
+    in property <length> gap: 4px; // leaves 2px between control and ring
+    // Off for controls outside the scrolling pages (the sidebar).
+    in property <bool> in-page: true;
+    callback activated();
+    // Arrow keys: (dx, dy). Return true when handled.
+    callback arrow(int, int) -> bool;
+
+    focus-on-click: false;
+    focus-gained(reason) => {
+        if (root.in-page) {
+            KeyNav.on-control = true;
+            if (reason != FocusReason.window-activation) {
+                KeyNav.reveal(root.absolute-position.y + root.height / 2);
+            }
+        } else if (reason == FocusReason.tab-navigation) {
+            // Tabbing on from here enters the page: start at its top, because
+            // Tab skips what is scrolled away.
+            KeyNav.reveal(-100000px);
+        }
+    }
+    focus-lost => {
+        if (root.in-page) {
+            KeyNav.on-control = false;
+        }
+    }
+    key-pressed(event) => {
+        if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) {
+            return reject;
+        }
+        if (event.text == Key.Return || event.text == " ") {
+            if (!event.repeat) {
+                root.activated();
+            }
+            return accept;
+        }
+        if ((event.text == Key.LeftArrow && root.arrow(-1, 0))
+            || (event.text == Key.RightArrow && root.arrow(1, 0))
+            || (event.text == Key.UpArrow && root.arrow(0, -1))
+            || (event.text == Key.DownArrow && root.arrow(0, 1))) {
+            return accept;
+        }
+        reject
+    }
+
+    Rectangle {
+        x: -root.gap;
+        y: -root.gap;
+        width: root.width + 2 * root.gap;
+        height: root.height + 2 * root.gap;
+        border-radius: root.radius + root.gap;
+        border-width: 2px;
+        border-color: Theme.accent;
+        opacity: root.has-focus ? 1 : 0;
+        animate opacity { duration: Theme.fast; easing: ease-out; }
+    }
+}
+
+// A vertically scrolling page that follows keyboard focus.
+export component PageScroll inherits Flickable {
+    in property <bool> active;
+    property <int> reveal-tick: KeyNav.reveal-tick;
+
+    property <bool> smooth: true;
+
+    function scroll-to(y: length) {
+        self.viewport-y = min(0px, max(self.height - self.viewport-height, y));
+    }
+    public function scroll-by(dy: length) {
+        if (KeyNav.on-control) {
+            KeyNav.reset(); // it may leave the screen
+        }
+        root.smooth = true;
+        root.scroll-to(self.viewport-y - dy);
+    }
+
+    viewport-width: self.width;
+    animate viewport-y { duration: root.smooth ? Theme.fast : 0ms; easing: ease-out; }
+    flicked => {
+        if (KeyNav.on-control) {
+            KeyNav.reset();
+        }
+    }
+    // Centering keeps the next control on screen, because Tab skips hidden ones.
+    // At once: during an animation, quick Tabs would skip controls.
+    changed reveal-tick => {
+        if (root.active) {
+            root.smooth = false;
+            root.scroll-to(self.viewport-y + self.height / 2 - (KeyNav.reveal-y - self.absolute-position.y));
+        }
+    }
+    @children
+}
+
 // An SVG icon tinted to `color`, centered in a `size` × `size` box. In a
 // HorizontalLayout it keeps its size; in a VerticalLayout it fills the width and
 // stays centered.
@@ -26,6 +145,13 @@ export component SidebarItem inherits Rectangle {
     in property <string> label;
     in property <bool> selected;
     callback clicked;
+    // Up/Down while focused.
+    callback step(int);
+    out property <bool> focused: ring.has-focus;
+
+    public function grab-focus() {
+        ring.focus();
+    }
 
     height: 36px;
     border-radius: 8px;
@@ -36,16 +162,40 @@ export component SidebarItem inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+    ring := FocusRing {
+        in-page: false;
+        gap: 0px;
+        activated => { root.clicked(); }
+        arrow(dx, dy) => {
+            if (dy != 0) {
+                root.step(dy);
+            }
+            return dy != 0;
+        }
+    }
 
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;
         spacing: 12px;
-        Icon {
-            source: root.icon;
-            size: 17px;
-            tint: root.selected ? Theme.accent : Theme.text-secondary;
-            animate tint { duration: Theme.fast; }
+        // Two icons crossfade: animating the tint would draw a new image for
+        // every colour in between.
+        Rectangle {
+            width: 17px;
+            Icon {
+                source: root.icon;
+                size: 17px;
+                tint: Theme.text-secondary;
+                opacity: root.selected ? 0 : 1;
+                animate opacity { duration: Theme.fast; }
+            }
+            Icon {
+                source: root.icon;
+                size: 17px;
+                tint: Theme.accent;
+                opacity: root.selected ? 1 : 0;
+                animate opacity { duration: Theme.fast; }
+            }
         }
         Text {
             text: root.label;
@@ -77,6 +227,10 @@ export component PrimaryButton inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+    FocusRing {
+        radius: root.border-radius;
+        activated => { root.clicked(); }
     }
 
     HorizontalLayout {
@@ -152,6 +306,7 @@ export component PageHeader inherits HorizontalLayout {
             text: root.title;
             font-size: 32px;
             font-weight: 700;
+            letter-spacing: -0.6px;
             color: Theme.text;
         }
     }
@@ -194,6 +349,11 @@ export component ThemeSwatch inherits VerticalLayout {
             mouse-cursor: pointer;
             clicked => { root.clicked(); }
         }
+        FocusRing {
+            radius: 12px;
+            gap: 5px;
+            activated => { root.clicked(); }
+        }
     }
     Text {
         text: root.label;
@@ -220,6 +380,10 @@ export component GhostButton inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+    FocusRing {
+        gap: 0px;
+        activated => { root.clicked(); }
+    }
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;
@@ -237,48 +401,171 @@ export component GhostButton inherits Rectangle {
     }
 }
 
-// Segmented picker: one of a few options, Apple style.
+// Segmented picker: one of a few options; the highlight slides between them.
 export component Segmented inherits Rectangle {
     in property <[string]> options;
     in-out property <int> selected;
+    in property <length> slot: 64px;
     callback changed(int);
 
-    height: 30px;
-    horizontal-stretch: 0;
-    border-radius: 8px;
-    background: Theme.surface;
-    border-width: 1px;
-    border-color: Theme.separator;
-
-    HorizontalLayout {
-        padding: 2px;
-        spacing: 2px;
-        for option[i] in root.options: Rectangle {
-            border-radius: 6px;
-            background: i == root.selected ? Theme.card : seg-touch.has-hover ? Theme.hover : transparent;
-            drop-shadow-blur: i == root.selected ? 3px : 0px;
-            drop-shadow-color: #00000026;
-            animate background { duration: Theme.fast; }
-
-            HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
-                Text {
-                    text: option;
-                    font-size: 12px;
-                    font-weight: i == root.selected ? 600 : 400;
-                    color: i == root.selected ? Theme.text : Theme.text-secondary;
-                    vertical-alignment: center;
-                }
-            }
-            seg-touch := TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    root.selected = i;
-                    root.changed(i);
-                }
-            }
+    function pick(i: int) {
+        if (i >= 0 && i < root.options.length && i != root.selected) {
+            root.selected = i;
+            root.changed(i);
         }
+    }
+
+    width: root.options.length * root.slot + 4px;
+    height: 30px;
+    border-radius: 8px;
+    background: Theme.text.with-alpha(0.07);
+
+    FocusRing {
+        activated => { root.pick(Math.mod(root.selected + 1, root.options.length)); }
+        arrow(dx, dy) => {
+            root.pick(root.selected + dx);
+            return dx != 0;
+        }
+    }
+    Rectangle {
+        x: 2px + root.selected * root.slot;
+        y: 2px;
+        width: root.slot;
+        height: root.height - 4px;
+        border-radius: 6px;
+        background: Theme.raised;
+        drop-shadow-blur: 4px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: #00000030;
+        animate x { duration: 240ms; easing: cubic-bezier(0.3, 0.9, 0.3, 1); }
+    }
+    for option[i] in root.options: Rectangle {
+        x: 2px + i * root.slot;
+        width: root.slot;
+        height: root.height;
+        Text {
+            text: option;
+            font-size: 12px;
+            font-weight: i == root.selected ? 600 : 400;
+            color: i == root.selected || seg-touch.has-hover ? Theme.text : Theme.text-secondary;
+            animate color { duration: Theme.fast; }
+        }
+        seg-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.pick(i); }
+        }
+    }
+}
+
+// A thin scroll indicator that shows while its content moves, then fades.
+export component ScrollBar inherits Rectangle {
+    in property <length> offset; // how far the content is scrolled
+    in property <length> view;
+    in property <length> content;
+    in property <color> tint: Theme.text;
+    // Turning this on shows the bar once: there is more to scroll to.
+    in property <bool> hint;
+    property <bool> awake;
+
+    function wake() {
+        root.awake = true;
+        doze.restart();
+    }
+    changed offset => { root.wake(); }
+    changed hint => {
+        if (root.hint) {
+            root.wake();
+        }
+    }
+    doze := Timer {
+        interval: 900ms;
+        running: root.awake;
+        triggered => { root.awake = false; }
+    }
+
+    width: 6px;
+    height: root.view;
+    opacity: root.awake && root.content > root.view + 1px ? 1 : 0;
+    animate opacity { duration: root.awake ? 80ms : 400ms; easing: ease-out; }
+    Rectangle {
+        property <length> track: root.view - 12px;
+        height: max(36px, self.track * min(1, root.view / max(1px, root.content)));
+        y: 6px + (self.track - self.height) * max(0, min(1, root.offset / max(1px, root.content - root.view)));
+        border-radius: 3px;
+        background: root.tint.with-alpha(0.32);
+    }
+}
+
+// Settings in the system style: a titled card of rows, with a footnote.
+export component SettingsGroup inherits VerticalLayout {
+    in property <string> title;
+    in property <string> footer;
+    spacing: 7px;
+    if root.title != "": Text {
+        x: 14px;
+        text: root.title;
+        font-size: 13px;
+        font-weight: 600;
+        color: Theme.text-secondary;
+    }
+    Rectangle {
+        border-radius: Theme.radius;
+        background: Theme.surface;
+        VerticalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-top: 2px;
+            padding-bottom: 2px;
+            @children
+        }
+    }
+    if root.footer != "": HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        Text {
+            text: root.footer;
+            font-size: 12px;
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// The hairline between two rows of a SettingsGroup.
+export component RowLine inherits Rectangle {
+    height: 1px;
+    background: Theme.separator;
+}
+
+// A row: a label (and detail) on the left, a control on the right.
+export component SettingsRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> detail;
+    in property <bool> enabled: true;
+    min-height: root.detail != "" ? 58px : 46px;
+    spacing: 16px;
+    padding-top: 9px;
+    padding-bottom: 9px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 2px;
+        Text {
+            text: root.title;
+            font-size: 14px;
+            color: root.enabled ? Theme.text : Theme.text-tertiary;
+            overflow: elide;
+        }
+        if root.detail != "": Text {
+            text: root.detail;
+            font-size: 12px;
+            color: root.enabled ? Theme.text-secondary : Theme.text-tertiary;
+            wrap: word-wrap;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        @children
     }
 }
 
@@ -286,6 +573,14 @@ export component SearchField inherits Rectangle {
     in-out property <string> text;
     in property <string> placeholder: "Search";
     callback edited(string);
+    // Down or Enter: move on to the results.
+    callback leave();
+    // Bump to focus the field.
+    in property <int> focus-request;
+    changed focus-request => {
+        input.focus();
+        input.select-all();
+    }
 
     height: 32px;
     border-radius: 8px;
@@ -321,6 +616,19 @@ export component SearchField inherits Rectangle {
                 vertical-alignment: center;
                 single-line: true;
                 edited => { root.edited(self.text); }
+                accepted => { root.leave(); }
+                key-pressed(event) => {
+                    if (event.text == Key.DownArrow) {
+                        root.leave();
+                        return accept;
+                    }
+                    if (event.text == Key.Escape && self.text != "") {
+                        root.text = "";
+                        root.edited("");
+                        return accept;
+                    }
+                    reject
+                }
             }
         }
         if root.text != "": Icon {

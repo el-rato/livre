@@ -5,11 +5,15 @@
 //! [`Dictionary`] looks words up, reducing inflected forms to their
 //! dictionary form first ("ran" → run, "studies" → study).
 
+mod context;
+
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
+
+pub use context::{Definition, MAX_PARTS};
 
 /// Where the data comes from (the app downloads it on first use).
 pub const SOURCE_URL: &str = "https://github.com/globalwordnet/english-wordnet/releases/download/2026-edition/english-wordnet-2026.zip";
@@ -119,6 +123,8 @@ pub struct Sense {
     pub examples: Vec<String>,
     /// Other words with this meaning.
     pub synonyms: Vec<String>,
+    /// The word is a name in this meaning ("May", "Polish").
+    pub proper: bool,
 }
 
 /// A dictionary form and its meanings as one part of speech.
@@ -334,13 +340,40 @@ impl Dictionary {
     fn has_lemma(&self, lemma: &str, pos: Pos) -> Result<bool> {
         Ok(self
             .conn
-            .query_row(
-                "SELECT 1 FROM senses WHERE lemma = ?1 AND pos = ?2 LIMIT 1",
-                params![lemma, pos.code()],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some())
+            .prepare_cached("SELECT 1 FROM senses WHERE lemma = ?1 AND pos = ?2 LIMIT 1")?
+            .exists(params![lemma, pos.code()])?)
+    }
+
+    /// How many meanings `word` has as written: a stand-in for how common,
+    /// and so how little telling, it is.
+    fn sense_count(&self, word: &str) -> Result<i64> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT COUNT(*) FROM senses WHERE lemma = ?1")?
+            .query_row([word], |r| r.get(0))?)
+    }
+
+    /// Whether `word`, in any form, can be a `pos`.
+    fn can_be(&self, word: &str, pos: Pos) -> Result<bool> {
+        Ok(self.lemmas(word)?.iter().any(|(_, p)| *p == pos))
+    }
+
+    /// The verbs `word` may be a form of ("gave" → give).
+    fn verb_forms(&self, word: &str) -> Result<Vec<String>> {
+        Ok(self
+            .lemmas(word)?
+            .into_iter()
+            .filter(|(l, p)| *p == Pos::Verb && l != word)
+            .map(|(l, _)| l)
+            .collect())
+    }
+
+    /// Whether `form` is an irregular form of `lemma`.
+    fn is_irregular(&self, form: &str, lemma: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT 1 FROM exceptions WHERE form = ?1 AND lemma = ?2 LIMIT 1")?
+            .exists([form, lemma])?)
     }
 
     /// The dictionary forms `word` may be, as each part of speech.
@@ -416,6 +449,10 @@ impl Dictionary {
                 })?
                 .filter_map(|r| r.ok())
                 .map(|(definition, examples, words)| Sense {
+                    proper: words
+                        .lines()
+                        .find(|w| w.eq_ignore_ascii_case(&lemma))
+                        .is_some_and(|w| w.starts_with(char::is_uppercase)),
                     definition,
                     examples: examples.lines().map(String::from).collect(),
                     synonyms: words
@@ -576,5 +613,175 @@ mod tests {
         assert!(went.iter().any(|e| e.lemma == "go"), "{went:?}");
         let size = std::fs::metadata(&db).unwrap().len();
         eprintln!("dictionary: {size} bytes, {counts:?}");
+    }
+
+    #[test]
+    fn the_sentence_picks_the_meaning() {
+        let (_dir, dict) = sample_dict();
+        let first =
+            |sel: &str, before: &str, after: &str| match dict.define(sel, before, after).unwrap() {
+                Definition::Term { entries, fits } => (
+                    entries[0].pos,
+                    entries[0].senses[0].definition.clone(),
+                    fits,
+                ),
+                other => panic!("{other:?}"),
+            };
+        let (_, river, fits) = first(
+            "bank",
+            "They pulled the canoe out of the water onto the ",
+            ".",
+        );
+        assert!(river.starts_with("sloping land") && fits, "{river}");
+        let (_, money, _) = first("bank", "She cashed her check at the ", " before noon.");
+        assert!(money.starts_with("a financial"), "{money}");
+        assert_eq!(first("study", "He shut the door of the ", ".").0, Pos::Noun);
+        assert_eq!(first("study", "She wanted to ", " law.").0, Pos::Verb);
+        assert!(first("the bank,", "", "").1.starts_with("a financial"));
+    }
+
+    #[test]
+    fn long_selections_are_read_to_the_end() {
+        let (_dir, dict) = sample_dict();
+        let found = dict
+            .define(
+                "He ran and he ran, past the bank, and was able to study",
+                "",
+                "",
+            )
+            .unwrap();
+        let Definition::Passage { parts, more } = found else {
+            panic!("{found:?}")
+        };
+        let words: Vec<_> = parts.iter().map(|e| e.lemma.as_str()).collect();
+        assert_eq!(words, ["run", "bank", "able", "study"]);
+        assert_eq!(parts[3].pos, Pos::Verb);
+        assert!(!more && parts.iter().all(|e| e.senses.len() == 1));
+        assert!(matches!(
+            dict.define(" “…” ", "", "").unwrap(),
+            Definition::Term { entries, .. } if entries.is_empty()
+        ));
+    }
+
+    /// Against a real dictionary, if `LIVRE_OEWN_DB` points at one: prints
+    /// what sentences get, and holds the choices to a floor.
+    #[test]
+    fn real_sentences_when_available() {
+        let Ok(db) = std::env::var("LIVRE_OEWN_DB") else {
+            return;
+        };
+        let dict = Dictionary::open(Path::new(&db)).unwrap();
+        // The word in [brackets], and a piece of the right definition.
+        let cases = [
+            (
+                "They sat on the [bank] of the river and watched the water.",
+                "sloping land",
+            ),
+            (
+                "He put his money in the [bank] and took a loan.",
+                "financial institution",
+            ),
+            ("He [saw] the ship come in.", "perceive by sight"),
+            ("She [left] the room without a word.", "go away"),
+            ("Turn to the [left] at the corner.", "left"),
+            (
+                "She was not [sanguine] about the outcome.",
+                "confidently optimistic",
+            ),
+            ("At last he gave [up] smoking.", "give up"),
+            ("You [may] go now.", "~month"),
+            // Nothing here says which "give up": chance matches from the
+            // sentences around mustn't claim to.
+            (
+                "He had put all his money in the bank and could not get it out again until Monday. She was not sanguine about the outcome, but at last he gave [up] smoking, and the novel idea of a quiet house surprised them all. He saw the captain strike a match and light the lamp.",
+                "?give up",
+            ),
+            (
+                "The [light] of the lamp fell across the page.",
+                "electromagnetic|illuminat|visual",
+            ),
+            ("It was a [light] load, easy to carry.", "weight"),
+            ("He struck a [match] and lit the candle.", "lighter|ignit"),
+            (
+                "The orchestra began to [play] the symphony.",
+                "music|instrument",
+            ),
+            (
+                "The [bark] of the old oak tree was rough.",
+                "tough protective",
+            ),
+            ("The dog gave a loud [bark].", "sound"),
+            (
+                "The ship's [crew] hauled the sails.",
+                "vessel|ship|work|aircraft",
+            ),
+            ("She wore a [rose] in her hair.", "flower|shrub"),
+            (
+                "He [rose] from his chair and walked out.",
+                "move upward|rise to one's feet|get up",
+            ),
+            (
+                "The judge passed [sentence] on the prisoner.",
+                "judgment|convict",
+            ),
+            (
+                "The wind [bore] the scent of the sea.",
+                "carry|transport|move|bear",
+            ),
+            ("The [novel] idea surprised them all.", "new|original"),
+            ("She was reading a [novel] by the fire.", "fiction|prose"),
+            (
+                "The enemy laid down their [arms] and surrendered.",
+                "weapon",
+            ),
+            (
+                "There was a deep [spring] of cold water in the hills.",
+                "ground water|flow of",
+            ),
+            ("He was [struck] by her beauty.", "impress|affect|strik"),
+        ];
+        let mut right = 0;
+        for (text, want) in cases {
+            let (before, rest) = text.split_once('[').unwrap();
+            let (word, after) = rest.split_once(']').unwrap();
+            let started = std::time::Instant::now();
+            let Definition::Term { entries, fits } = dict.define(word, before, after).unwrap()
+            else {
+                panic!("{text}")
+            };
+            let e = &entries[0];
+            let got = format!("{} {}: {}", e.lemma, e.pos.label(), e.senses[0].definition);
+            let ok = if let Some(unsure) = want.strip_prefix('?') {
+                got.starts_with(unsure) && !fits
+            } else if let Some(not) = want.strip_prefix('~') {
+                !got.contains(not)
+            } else {
+                want.split('|').any(|w| got.contains(w))
+            };
+            right += usize::from(ok);
+            eprintln!(
+                "{} {text}\n     {got} [fits {fits}, {:?}]",
+                if ok { "ok  " } else { "MISS" },
+                started.elapsed()
+            );
+        }
+        let started = std::time::Instant::now();
+        let text = "It was the best of times, it was the worst of times, it was the age of wisdom, it was the age of foolishness, it was the epoch of belief, it was the epoch of incredulity";
+        if let Definition::Passage { parts, .. } = dict.define(text, "", "").unwrap() {
+            for e in parts {
+                eprintln!(
+                    "  {} {}: {}",
+                    e.lemma,
+                    e.pos.label(),
+                    e.senses[0].definition
+                );
+            }
+        }
+        eprintln!(
+            "{right}/{} right, passage {:?}",
+            cases.len(),
+            started.elapsed()
+        );
+        assert!(right * 100 >= cases.len() * 75, "{right}/{}", cases.len());
     }
 }

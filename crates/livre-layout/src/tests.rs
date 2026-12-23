@@ -199,6 +199,14 @@ fn points_and_ranges_round_trip() {
     assert!(chapter.range_rects(0, long).len() >= 2);
     // Off the text, the nearest line still answers.
     assert!(chapter.offset_at(0, 5.0, 5.0).is_some());
+    // The text's box holds the word; its paragraph holds it too, whole.
+    let page = chapter.text_box(0).unwrap();
+    assert!(page.contains(r.x, r.y + r.h / 2.0) && page.contains(r.x + r.w, r.y + r.h / 2.0));
+    assert!(!page.contains(1.0, r.y));
+    let par = chapter.paragraph_at(at);
+    assert!(par.start <= at && at < par.end);
+    assert!(!chapter.slice(par.clone()).contains('\n'));
+    assert_eq!(chapter.slice(par.clone()).trim(), chapter.slice(par));
     let sentence = chapter.slice(chapter.sentence_at(at));
     assert!(sentence.starts_with("The keeper climbed"), "{sentence}");
     assert!(sentence.ends_with("every turn."), "{sentence}");

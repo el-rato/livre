@@ -1,10 +1,12 @@
 // No console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai;
 mod library_ui;
 mod logging;
 mod pdfium;
 mod reader;
+mod stats;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -33,6 +35,23 @@ fn main() -> anyhow::Result<()> {
     let ui = AppWindow::new().context("creating main window")?;
     ui.global::<Theme>().set_mode(to_ui_theme(settings.theme));
     ui.set_greeting(greeting(chrono::Local::now().hour()).into());
+    // Debug builds: `LIVRE_PAGE=4` opens on a sidebar page (screenshots in
+    // UI checks; synthetic clicks don't reach Slint).
+    #[cfg(debug_assertions)]
+    if let Some(page) = std::env::var("LIVRE_PAGE")
+        .ok()
+        .and_then(|p| p.parse().ok())
+    {
+        ui.set_page(page);
+    }
+    // `LIVRE_SLOW=8` plays opening and closing a book 8 times slower.
+    #[cfg(debug_assertions)]
+    if let Some(slow) = std::env::var("LIVRE_SLOW")
+        .ok()
+        .and_then(|s| s.parse().ok())
+    {
+        ui.set_slow_motion(slow);
+    }
 
     let settings_file = paths.settings_file();
     ui.on_theme_selected(move |mode| {
@@ -45,6 +64,8 @@ fn main() -> anyhow::Result<()> {
     });
 
     install_toast(&ui);
+    ai::install(&ui, &paths);
+    let _midnight = stats::install(&ui, &paths);
     let reader = reader::install(&ui, &paths);
     let _library = library_ui::install(&ui, &paths, reader).context("opening the library")?;
     install_drag_and_drop(&ui, &paths);
@@ -73,6 +94,7 @@ fn main() -> anyhow::Result<()> {
         }
     });
     slint::run_event_loop().context("running event loop")?;
+    reader::save_on_exit();
     ui.hide().ok();
     tracing::info!("Livre closed");
     Ok(())

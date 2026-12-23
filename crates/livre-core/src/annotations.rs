@@ -6,7 +6,7 @@ use std::str::FromStr;
 
 use rusqlite::{OptionalExtension, Row, params};
 
-use crate::library::{Library, Result, now};
+use crate::library::{Book, Library, Result, now};
 use crate::locator::Locator;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,6 +172,27 @@ impl Library {
             .filter_map(|r| r.ok().flatten())
             .collect();
         out.sort_by_key(|a| (order_key(&a.start), a.created_at));
+        Ok(out)
+    }
+
+    /// Every highlighted book with its highlights in reading order, the most
+    /// recently marked book first.
+    pub fn highlights_by_book(&self) -> Result<Vec<(Book, Vec<Annotation>)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT book_id FROM annotations WHERE kind = 'highlight'
+             GROUP BY book_id ORDER BY MAX(created_at) DESC, book_id DESC",
+        )?;
+        let ids: Vec<i64> = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut out = Vec::new();
+        for id in ids {
+            if let Some(book) = self.get(id)? {
+                let mut notes = self.annotations(id)?;
+                notes.retain(|a| a.kind == AnnotationKind::Highlight);
+                out.push((book, notes));
+            }
+        }
         Ok(out)
     }
 

@@ -16,9 +16,10 @@
   cylinder model, back shows mirrored text at 24%); M6 moves the same geometry to a WGSL shader.
 - Reader UI: **immersive**: controls fade in on mouse move/tap and hide after 2 s.
 - Library: **both** import (copied to `<data>/Library`; data = `%LOCALAPPDATA%\Livre` / `~/.local/share/livre`) and watched folders (`notify`). SQLite (`rusqlite` + FTS5).
-- AI: **hybrid**. The offline WordNet dictionary always works; Claude API (user key in the OS keychain via `keyring`: Credential Manager / Secret Service) adds:
+- AI: **hybrid**. The offline WordNet dictionary always works; **Claude or Gemini** (user choice in Settings, Gemini added on request 2026-12-23; one key per provider in the OS keychain via `keyring-core` stores: Credential Manager / Secret Service (zbus); Claude through the official `anthropic` Rust SDK, Gemini through `streamGenerateContent` over reqwest) adds:
   word meaning in context, explain/simplify passage, spoiler-free "previously on" recap.
-  Haiku 5.5 (`claude-haiku-5-5`) for quick tasks, Sonnet 5.5 (`claude-sonnet-5-5`) for recaps. Cache answers in SQLite.
+  Haiku 5.5 (`claude-haiku-5-5`) for quick tasks, Sonnet 5.5 (`claude-sonnet-5-5`) for recaps;
+  Gemini: `gemini-3.5-flash-lite` / `gemini-3.8-flash`. Cache answers in SQLite.
 - v1 features: highlights/notes/bookmarks, themes & typography, dictionary & search, TTS (`Speaker` trait: Windows SpeechSynthesis via windows-rs, Linux Speech Dispatcher).
 - Later: reading stats + goals/streaks (M8). Deferred: collections, touch/pen, Ask-the-book, local LLM, sync.
 
@@ -175,6 +176,58 @@
       tested live against speechd+espeak-ng in Docker. Keys no longer reveal the reader's bars (only the mouse does).
       Linux UI testing: `hyprctl dispatch 'hl.dsp.send_shortcut({mods="", key="Right", window="pid:N"})'` (Lua syntax)
       sends keys; synthetic Ctrl combos didn't register, so Ctrl+F/D/= are unverified on Linux.
-- [ ] M2 EPUB reader (pushed, not merged) · M3 PDF ← **now** · M4 Annotations · M5 Dict/Search/TTS · M6 Curl · M7 AI · M8 Stats · M9 Ship
+- M6: user called curl done (2026-12-22) and moved on to M7; spread/cover-zoom transition not started.
+- M7 AI (in progress, branch `m7/ai`, uncommitted): `livre-ai` = official `anthropic` SDK 0.4 (rustls + ring, no
+  aws-lc; current-thread tokio inside a blocking `Claude::ask` with a streaming callback), prompts per feature
+  (plain prose, no Markdown), `Prompt::cache_key` (blake3), `key` = keychain via `keyring-core` + windows-native /
+  zbus Secret Service stores (pure Rust; falls back to `ANTHROPIC_API_KEY`). Haiku 5.5 effort low/medium for word +
+  explain, Sonnet 5.5 effort medium + server-side fallback beta for recaps. Core: migration v5 `ai_cache`, `ai_usage`
+  (per month); `Settings.ai` (`AiPrefs`: enabled off by default, per-feature toggles, recap_after_days 3).
+  App `ai.rs`: "ai" thread (cache → key → stream → store + usage), `AiState` global (`ui/ai.slint`, also the Settings
+  section + `Toggle`), per-slot tokens cancel stale streams. `reader/assist.rs`: Define adds "In context" (selection
+  + ≤500 words around it, from `SelectionInfo.context`), popover Explain card (Simpler / More detail), ✦ top-bar recap
+  + automatic recap after N days away (waits for the first keychain check); recap text = everything before the
+  current page, newest 200k chars. Verified on screen (headless output): Settings section, auto recap card + API
+  error (real 401 with a fake key), Esc closes it. Not verified: a real answer streaming (needs a key), Define/Explain
+  (need mouse selection).
+- Linux UI checks without disturbing the screen: `hyprctl output create headless NAME` (1920×1080), move the window
+  there with `hyprctl dispatch 'hl.dsp.window.move({workspace="2", window="pid:N", follow=false})'`, `grim -o NAME`;
+  `hyprctl output remove NAME` after. Debug builds: `LIVRE_PAGE=<n>` opens on sidebar page n (4 = Settings).
+- Keyboard navigation in the library window (2026-12-23, uncommitted on `m7/ai`): `KeyNav` global + `FocusRing` (Tab stop + ring;
+  put one in every new control) + `PageScroll` in `components.slint`. `shell` FocusScope in `app.slint` holds focus otherwise and has
+  the shortcuts: Ctrl+1–6 pages, Ctrl+, settings, Ctrl+F search, Ctrl+O add; arrows enter the books. BookGrid/BookRow = one Tab
+  stop, `current` follows the book id. Slint gotchas: a focused item that is hidden/destroyed/scrolled away kills all key input
+  (call `KeyNav.reset()` first), and Tab skips off-screen items. Reader panels (Contents, Aa) aren't keyboard-navigable yet.
+- UI polish (2026-12-23, uncommitted on `m7/ai`): Home `HeroCard` (first of `reading-books`, washed with the cover's average colour;
+  the rest = `more-books` row), progress bar on covers, cover zoom into the reader (`CoverZoom` global armed by `BookCover.arm-zoom()`,
+  played in `app.slint`). Slint gotcha: an animated property bound to something that changes every frame (`animation-tick()`) restarts
+  its animation each frame; switch it with a Timer. Next polish: reverse zoom on close, reader-panel keyboard use, ink-like highlights.
+- M8 (2026-12-23, uncommitted on `m7/ai`): core `stats.rs` + migration v6 (`sessions`, `goal_days`; days = local day numbers;
+  sessions outlive their book); `Settings.stats.goal_minutes` (10). App `stats.rs`: `Tracker` (2 min idle cap; only 1–2 page forward
+  turns after ≥3 s count as read), `time_left`, `show` fills `StatsState`. `reader/reading.rs` saves every 15 s, checks the goal,
+  marks a book finished when its last page is *read* to (not scrubbed). `PageSource::labels().place` = page/total/chapter_left.
+  Also saved on quit (`reader::save_on_exit`); `stats::install` returns the midnight timer. `StatsState.celebrate(title, detail)`
+  = the card for goal met / book finished. UI `ui/stats.slint`: GoalChip (Home), StatsPage (page 5, Ctrl+5; Settings is now Ctrl+6 or Ctrl+,), GoalCelebration overlay.
+  `db::open` is serialised in-process (fixed "database is locked" on first start). Slint: `Path` insets its viewbox by half the
+  stroke; an `animate` duration conditional on the property that triggers it reads as 0.
+- Gemini + polish round 2 (2026-12-23, uncommitted on `m7/ai`): `livre_ai::Provider` (models, key names, `client()`), `gemini.rs` (SSE),
+  `AiPrefs.provider` (`AiVendor`), `AiError::describe(provider)`; `cargo test -p livre-ai -- --ignored` checks the bad-key path live.
+  No real answer seen yet from either provider (needs a key). UI: Highlights page (`highlights_by_book`, opens the book at the spot),
+  closing zoom (`CoverZoom.closing`/`landing`), sliding `Segmented`/`Choice`, `SettingsGroup`/`SettingsRow`/`RowLine`, `ScrollBar`,
+  `IconButton.tip` tooltips, ink highlights (`fill_ink`: multiply on light pages). Slint: don't read `absolute-position` in `init`
+  (recursion panic); `row` is a reserved property name. zsh: write `${m}:x`, `$m:s` is a substitution.
+- Isolated UI input tests on Linux: rootful `Xwayland :9 -geometry 1240x800 -ac -noreset` moved to a headless output, run Livre with
+  `DISPLAY=:9` and no `WAYLAND_DISPLAY`, send keys/clicks with XTest (libXtst via ctypes) after `XSetInputFocus`; Ctrl combos work.
+- Define in context (2026-12-23, uncommitted): `Dictionary::define(selection, before, after)` (`livre-dict/src/context.rs`, offline): finds the
+  phrase a word belongs to ("gave up" → give up), ranks senses by neighbours' part of speech + shared words (Lesk), and lists a longer
+  selection word by word. `NotesUi.around` = the text on both sides (selections and highlights). AI prompts mark the selection `[[so]]`
+  in the passage; over `PHRASE_WORDS` (5) Define asks Explain. `LIVRE_OEWN_DB=<dict db> cargo test -p livre-dict -- --nocapture` scores real sentences.
+- Text selection (2026-12-23): `ReaderState.text-box` (from `Chapter::text_box`) says where a press selects; elsewhere it turns the page.
+  Drag, double-click (word, drag on), triple-click (paragraph), shift+click; `SelectHandle`s drag either end (`SelectPhase::Grab*`). Clicks on text
+  act after 260 ms (`click-wait`). Cards (Define, Explain) close with the selection: `close_cards`. One page only: it can't cross a page turn yet.
+- Book open/close = one growing `sheet` in `app.slint` (cover → page, `zoom-length`, `spring`); `LIVRE_SLOW=8` plays it slowly (debug).
+  Fast optimised build: `CARGO_PROFILE_DEV_OPT_LEVEL=2 CARGO_PROFILE_DEV_DEBUG=0 cargo build -p livre-app --target-dir target/fast`
+  (`--release` takes >30 min on the Linux laptop).
+- [ ] M2 EPUB reader (pushed, not merged) · M3 PDF · M4 Annotations · M5 Dict/Search/TTS · M6 Curl · M7 AI (built, needs a real key test) · M8 Stats (built) · M9 Ship ← **next**
 
 _Update the Status list and add new locked decisions here as work progresses. Keep this file short._

@@ -111,6 +111,61 @@ impl Default for ReaderPrefs {
 pub struct Settings {
     pub theme: ThemeMode,
     pub reader: ReaderPrefs,
+    pub ai: AiPrefs,
+    pub stats: StatsPrefs,
+}
+
+/// Reading goal (spec §10).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StatsPrefs {
+    /// Minutes to read each day.
+    pub goal_minutes: u32,
+}
+
+impl Default for StatsPrefs {
+    fn default() -> Self {
+        Self { goal_minutes: 10 }
+    }
+}
+
+/// Whose AI answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AiVendor {
+    #[default]
+    Claude,
+    Gemini,
+}
+
+/// AI features (spec §9). The API key itself is in the OS keychain.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiPrefs {
+    pub provider: AiVendor,
+    /// Master switch: off sends nothing, ever.
+    pub enabled: bool,
+    /// Word meaning in context, under the dictionary entry.
+    pub word: bool,
+    /// Explain / simplify a passage.
+    pub explain: bool,
+    /// "Previously on…" when a book is reopened after a break.
+    pub recap: bool,
+    /// Days away before a book offers a recap on opening.
+    pub recap_after_days: u32,
+}
+
+impl Default for AiPrefs {
+    fn default() -> Self {
+        Self {
+            provider: AiVendor::Claude,
+            enabled: false,
+            word: true,
+            explain: true,
+            recap: true,
+            recap_after_days: 3,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -162,6 +217,12 @@ mod tests {
                 font_size: 22.0,
                 ..Default::default()
             },
+            ai: AiPrefs {
+                enabled: true,
+                recap_after_days: 7,
+                ..Default::default()
+            },
+            stats: StatsPrefs { goal_minutes: 25 },
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
