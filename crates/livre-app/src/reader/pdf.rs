@@ -744,14 +744,12 @@ fn ink_box(img: &PageImage) -> Option<Frac> {
             }
         }
     }
-    (x1 > x0).then(|| {
-        [
-            x0 as f32 / w as f32,
-            y0 as f32 / h as f32,
-            x1 as f32 / w as f32,
-            y1 as f32 / h as f32,
-        ]
-    })
+    (x1 > x0).then_some([
+        x0 as f32 / w as f32,
+        y0 as f32 / h as f32,
+        x1 as f32 / w as f32,
+        y1 as f32 / h as f32,
+    ])
 }
 
 /// Any ink outside `trim` (a pixel of slack)?
