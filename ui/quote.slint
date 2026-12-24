@@ -1,0 +1,570 @@
+// Turning a quote into an image to share: a live preview and its controls.
+// Rust (quote.rs) draws the image; the preview is the same drawing, smaller.
+import { Theme, Icons } from "theme.slint";
+import { FocusRing, GhostButton, Icon, KeyNav, PrimaryButton, ScrollBar, Segmented, Stepper } from "components.slint";
+import { Toggle } from "ai.slint";
+
+export struct QuoteSwatch {
+    name: string,
+    from: color,
+    to: color,
+    ink: color,
+}
+
+export global QuoteState {
+    in-out property <bool> open;
+    in-out property <string> text;
+    in-out property <string> credit-line; // "Author, Title"
+    in-out property <bool> has-cover;
+    in property <image> preview;
+    // The room for the preview, for Rust to fill it pixel for pixel.
+    in-out property <length> room-width;
+    in-out property <length> room-height;
+
+    in property <[QuoteSwatch]> backgrounds;
+    in property <[string]> fonts;
+    in-out property <int> shape; // 0 story · 1 portrait · 2 square
+    in-out property <int> background; // -1: the cover
+    in-out property <int> font;
+    in-out property <int> size;
+    in property <int> sizes;
+    in-out property <bool> italic;
+    in-out property <bool> centered;
+    in-out property <bool> mark;
+    in-out property <bool> credit;
+    in-out property <int> format; // 0 PNG · 1 JPG
+    in property <bool> cut; // the text is too long
+    in property <bool> full; // it can't be larger
+    in property <bool> busy; // saving or copying
+
+    callback refresh();
+    callback save();
+    callback copy();
+    callback closing();
+    callback from-highlight(int);
+
+    out property <float> aspect: shape == 0 ? 9 / 16 : shape == 1 ? 4 / 5 : 1;
+}
+
+component Label inherits Text {
+    font-size: 12px;
+    font-weight: 600;
+    color: Theme.text-secondary;
+}
+
+component SwitchRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <bool> checked;
+    callback toggled(bool);
+    height: 32px;
+    Text {
+        text: root.title;
+        font-size: 13px;
+        color: Theme.text;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+    }
+    VerticalLayout {
+        alignment: center;
+        Toggle {
+            name: root.title;
+            checked: root.checked;
+            toggled(on) => { root.toggled(on); }
+        }
+    }
+}
+
+component Swatch inherits Rectangle {
+    in property <string> name;
+    in property <brush> fill;
+    in property <color> ink;
+    in property <image> icon;
+    in property <bool> selected;
+    callback clicked;
+    accessible-role: button;
+    accessible-label: root.name + " background" + (root.selected ? ", chosen" : "");
+    accessible-action-default => { root.clicked(); }
+    height: 38px;
+    border-radius: 9px;
+    border-width: root.selected ? 2.5px : 0px;
+    border-color: Theme.accent;
+    Rectangle {
+        x: root.selected ? 5px : 0px;
+        y: self.x;
+        width: root.width - 2 * self.x;
+        height: root.height - 2 * self.x;
+        border-radius: root.selected ? 5px : 9px;
+        border-width: 1px;
+        border-color: Theme.text.with-alpha(0.14);
+        background: root.fill;
+        animate x { duration: Theme.fast; easing: ease-out; }
+        if root.icon.width > 0: Icon {
+            source: root.icon;
+            size: 15px;
+            tint: root.ink;
+        }
+        if root.icon.width == 0: Text {
+            text: "“";
+            y: 6px;
+            height: parent.height;
+            font-family: Theme.serif;
+            font-size: 24px;
+            font-weight: 700;
+            color: root.ink;
+            vertical-alignment: top;
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    FocusRing {
+        radius: 9px;
+        gap: 2px;
+        activated => { root.clicked(); }
+    }
+}
+
+component FontTile inherits Rectangle {
+    in property <string> family;
+    in property <bool> selected;
+    callback clicked;
+    accessible-role: button;
+    accessible-label: root.family + " font" + (root.selected ? ", chosen" : "");
+    accessible-action-default => { root.clicked(); }
+    height: 58px;
+    border-radius: 9px;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Theme.accent : Theme.separator;
+    background: touch.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.fast; }
+    VerticalLayout {
+        padding: 6px;
+        padding-left: 3px;
+        padding-right: 3px;
+        alignment: center;
+        Text {
+            text: "Aa";
+            font-family: root.family;
+            font-size: 20px;
+            color: Theme.text;
+            horizontal-alignment: center;
+        }
+        Text {
+            // The last word is enough: "Garamond", "Hyperlegible".
+            text: root.family == "Source Serif 4" ? "Source" : root.family == "EB Garamond" ? "Garamond" : root.family == "Atkinson Hyperlegible" ? "Atkinson" : root.family;
+            font-size: 10px;
+            color: root.selected ? Theme.text : Theme.text-secondary;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    FocusRing {
+        radius: 9px;
+        gap: 2px;
+        activated => { root.clicked(); }
+    }
+}
+
+export component QuoteStudio inherits Rectangle {
+    callback closed();
+    in property <float> fade; // 0 gone .. 1 here
+
+    property <bool> shown: QuoteState.open;
+    // Narrow or tall windows: the preview above the controls.
+    property <bool> stacked: root.width < 760px;
+
+    function close() {
+        QuoteState.closing();
+        QuoteState.open = false;
+    }
+
+    changed shown => {
+        KeyNav.covered = root.shown;
+        if (root.shown) {
+            keys.focus(); // opened again while fading out
+        } else {
+            root.closed();
+        }
+    }
+    init => {
+        KeyNav.covered = true;
+        keys.focus();
+    }
+
+    background: #00000080;
+    opacity: root.fade;
+
+    TouchArea {
+        clicked => { root.close(); }
+        // Wheels must not turn pages underneath.
+        scroll-event(event) => { accept }
+    }
+
+    keys := FocusScope {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2 + (1 - root.fade) * 16px;
+        width: min(root.width - (root.stacked ? 24px : 64px), root.stacked ? 520px : 920px);
+        height: min(root.height - (root.stacked ? 24px : 56px), root.stacked ? 900px : 680px);
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close();
+            } else if (event.modifiers.control && (event.text == "s" || event.text == "S") && QuoteState.text != "") {
+                QuoteState.save();
+            } else if (event.modifiers.control && (event.text == "c" || event.text == "C") && QuoteState.text != "") {
+                QuoteState.copy();
+            } else if (event.text == Key.Tab || event.text == Key.Backtab) {
+                return reject;
+            }
+            // Nothing reaches the book or library underneath.
+            accept
+        }
+
+        panel := Rectangle {
+            border-radius: 18px;
+            background: Theme.card;
+            border-width: Theme.dark ? 1px : 0px;
+            border-color: Theme.separator;
+            drop-shadow-blur: 40px;
+            drop-shadow-offset-y: 12px;
+            drop-shadow-color: #00000060;
+            TouchArea { }
+
+            property <length> controls-width: root.stacked ? self.width : 348px;
+
+            // The picture, on a quiet table.
+            stage := Rectangle {
+                x: 0;
+                y: 0;
+                width: root.stacked ? parent.width : parent.width - parent.controls-width;
+                height: root.stacked ? parent.height * 0.4 : parent.height;
+                border-top-left-radius: 18px;
+                border-bottom-left-radius: root.stacked ? 0px : 18px;
+                border-top-right-radius: root.stacked ? 18px : 0px;
+                background: Theme.background;
+
+                property <length> room-w: self.width - (root.stacked ? 32px : 64px);
+                property <length> room-h: self.height - (root.stacked ? 32px : 64px);
+                property <length> picture-h: min(room-h, room-w / QuoteState.aspect);
+                init => {
+                    QuoteState.room-width = self.room-w;
+                    QuoteState.room-height = self.room-h;
+                    QuoteState.refresh();
+                }
+                changed room-w => {
+                    QuoteState.room-width = self.room-w;
+                    QuoteState.refresh();
+                }
+                changed room-h => {
+                    QuoteState.room-height = self.room-h;
+                    QuoteState.refresh();
+                }
+
+                Rectangle {
+                    height: parent.picture-h;
+                    width: self.height * QuoteState.aspect;
+                    animate width, height { duration: Theme.normal; easing: ease-out; }
+                    drop-shadow-blur: 22px;
+                    drop-shadow-offset-y: 8px;
+                    drop-shadow-color: #00000038;
+                    background: QuoteState.backgrounds[max(0, QuoteState.background)].from;
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: QuoteState.preview;
+                        image-fit: cover;
+                        accessible-role: image;
+                        accessible-label: "Preview of the quote image";
+                    }
+                }
+            }
+
+            side := Rectangle {
+                x: root.stacked ? 0px : stage.width;
+                y: root.stacked ? stage.height : 0px;
+                width: parent.controls-width;
+                height: parent.height - self.y;
+
+                HorizontalLayout {
+                    y: 0;
+                    height: 56px;
+                    padding-left: 20px;
+                    padding-right: 12px;
+                    Text {
+                        text: "Share quote";
+                        font-size: 18px;
+                        font-weight: 700;
+                        letter-spacing: -0.2px;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 32px;
+                            height: 32px;
+                            border-radius: 16px;
+                            background: close-touch.has-hover ? Theme.text.with-alpha(0.08) : transparent;
+                            accessible-role: button;
+                            accessible-label: "Close";
+                            accessible-action-default => { root.close(); }
+                            Icon {
+                                source: Icons.clear;
+                                size: 16px;
+                            }
+                            close-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.close(); }
+                            }
+                            FocusRing {
+                                radius: 16px;
+                                gap: 0px;
+                                activated => { root.close(); }
+                            }
+                        }
+                    }
+                }
+
+                controls := Flickable {
+                    y: 56px;
+                    width: parent.width;
+                    height: parent.height - 56px - 65px;
+                    viewport-width: self.width;
+                    viewport-height: list.preferred-height;
+
+                    list := VerticalLayout {
+                        width: controls.width;
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        padding-top: 4px;
+                        padding-bottom: 18px;
+                        spacing: 8px;
+
+                        Segmented {
+                            name: "Shape";
+                            slot: (controls.width - 44px) / 3;
+                            options: ["Story", "Portrait", "Square"];
+                            selected <=> QuoteState.shape;
+                            changed => { QuoteState.refresh(); }
+                        }
+
+                        Rectangle { height: 2px; }
+                        Label { text: "Text"; }
+                        Rectangle {
+                            height: 92px;
+                            border-radius: 9px;
+                            border-width: 1px;
+                            border-color: input.has-focus ? Theme.accent : Theme.separator;
+                            background: Theme.text.with-alpha(0.03);
+                            clip: true;
+                            input-view := Flickable {
+                                x: 11px;
+                                y: 9px;
+                                width: parent.width - 22px;
+                                height: parent.height - 18px;
+                                viewport-width: self.width;
+                                viewport-height: max(self.height, input.preferred-height);
+                                input := TextInput {
+                                    width: input-view.width;
+                                    height: input-view.viewport-height;
+                                    accessible-role: text-input;
+                                    accessible-label: "Quote text";
+                                    text <=> QuoteState.text;
+                                    single-line: false;
+                                    wrap: word-wrap;
+                                    font-size: 13px;
+                                    color: Theme.text;
+                                    selection-background-color: Theme.accent.with-alpha(0.3);
+                                    selection-foreground-color: Theme.text;
+                                    edited => { QuoteState.refresh(); }
+                                    cursor-position-changed(at) => {
+                                        if (at.y + input-view.viewport-y < 0px) {
+                                            input-view.viewport-y = -at.y;
+                                        } else if (at.y + 18px + input-view.viewport-y > input-view.height) {
+                                            input-view.viewport-y = input-view.height - at.y - 18px;
+                                        }
+                                    }
+                                    key-pressed(event) => {
+                                        if (event.text == Key.Escape) {
+                                            keys.focus();
+                                            return accept;
+                                        }
+                                        reject
+                                    }
+                                }
+                            }
+                        }
+                        if QuoteState.cut: Text {
+                            text: "Too long for one image: the end is left out. Shorten the text above.";
+                            font-size: 12px;
+                            color: Theme.accent;
+                            wrap: word-wrap;
+                        }
+
+                        Rectangle { height: 2px; }
+                        Label { text: "Font"; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            for family[i] in QuoteState.fonts: FontTile {
+                                horizontal-stretch: 1;
+                                preferred-width: 0px;
+                                family: family;
+                                selected: QuoteState.font == i;
+                                clicked => {
+                                    QuoteState.font = i;
+                                    QuoteState.refresh();
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            Text {
+                                text: "Size";
+                                font-size: 13px;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            Stepper {
+                                name: "Text size";
+                                value: QuoteState.full ? "Fit" : (QuoteState.size + 1) + " of " + QuoteState.sizes;
+                                step(by) => {
+                                    if (by < 0 || !QuoteState.full) {
+                                        QuoteState.size = max(0, min(QuoteState.sizes - 1, QuoteState.size + by));
+                                        QuoteState.refresh();
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            Text {
+                                text: "Align";
+                                font-size: 13px;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            Segmented {
+                                name: "Align";
+                                slot: 59px;
+                                options: ["Left", "Centre"];
+                                selected: QuoteState.centered ? 1 : 0;
+                                changed(i) => {
+                                    QuoteState.centered = i == 1;
+                                    QuoteState.refresh();
+                                }
+                            }
+                        }
+                        SwitchRow {
+                            title: "Italic";
+                            checked: QuoteState.italic;
+                            toggled(on) => {
+                                QuoteState.italic = on;
+                                QuoteState.refresh();
+                            }
+                        }
+
+                        Label { text: "Background"; }
+                        // Two rows of six: the cover first.
+                        for line in 2: HorizontalLayout {
+                            spacing: 7px;
+                            for column in 6: Swatch {
+                                property <int> index: line * 6 + column - 1;
+                                property <QuoteSwatch> look: QuoteState.backgrounds[max(0, self.index)];
+                                horizontal-stretch: 1;
+                                preferred-width: 0px;
+                                visible: self.index >= 0 || QuoteState.has-cover;
+                                name: self.index < 0 ? "Book cover" : self.look.name;
+                                icon: self.index < 0 ? Icons.book : @image-url("");
+                                fill: self.index < 0 ? Theme.text.with-alpha(0.08) : @linear-gradient(160deg, self.look.from 0%, self.look.to 100%);
+                                ink: self.index < 0 ? Theme.text : self.look.ink;
+                                selected: QuoteState.background == self.index;
+                                clicked => {
+                                    QuoteState.background = self.index;
+                                    QuoteState.refresh();
+                                }
+                            }
+                        }
+
+                        Rectangle { height: 2px; }
+                        SwitchRow {
+                            title: "Quotation mark";
+                            checked: QuoteState.mark;
+                            toggled(on) => {
+                                QuoteState.mark = on;
+                                QuoteState.refresh();
+                            }
+                        }
+                        SwitchRow {
+                            title: "Author and title";
+                            checked: QuoteState.credit;
+                            toggled(on) => {
+                                QuoteState.credit = on;
+                                QuoteState.refresh();
+                            }
+                        }
+                    }
+                }
+                ScrollBar {
+                    x: parent.width - 9px;
+                    y: controls.y;
+                    height: controls.height;
+                    offset: -controls.viewport-y;
+                    view: controls.height;
+                    content: controls.viewport-height;
+                    hint: root.fade >= 1;
+                }
+
+                // Always in reach.
+                Rectangle {
+                    y: parent.height - 65px;
+                    height: 1px;
+                    background: Theme.separator;
+                }
+                HorizontalLayout {
+                    y: parent.height - 64px;
+                    height: 64px;
+                    padding: 14px;
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        Segmented {
+                            name: "File type";
+                            slot: 44px;
+                            options: ["PNG", "JPG"];
+                            selected <=> QuoteState.format;
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    VerticalLayout {
+                        alignment: center;
+                        GhostButton {
+                            text: "Copy";
+                            clicked => {
+                                if (QuoteState.text != "") {
+                                    QuoteState.copy();
+                                }
+                            }
+                        }
+                    }
+                    PrimaryButton {
+                        text: QuoteState.busy ? "Saving…" : "Save…";
+                        opacity: QuoteState.text == "" ? 0.45 : 1;
+                        clicked => {
+                            if (QuoteState.text != "") {
+                                QuoteState.save();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

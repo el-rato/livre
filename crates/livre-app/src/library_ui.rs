@@ -14,12 +14,13 @@ use livre_core::{
 };
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel, Weak};
 
-use crate::{AppWindow, BookItem};
+use crate::{AppWindow, BookItem, HighlightRow};
 
 pub struct LibraryUi {
     lib: Library,
     paths: AppPaths,
-    covers: HashMap<PathBuf, Image>,
+    /// Loaded covers with their average colour.
+    covers: HashMap<PathBuf, (Image, slint::Color)>,
     watcher: Option<FolderWatcher>,
 }
 
@@ -88,24 +89,30 @@ pub fn install(
     }
     {
         let state = state.clone();
-        let weak = ui.as_weak();
-        ui.on_open_book(move |id| {
-            let Some(ui) = weak.upgrade() else { return };
+        let open = Rc::new(move |id: i32, at: Option<i32>| {
             let s = state.borrow_mut();
             match s.lib.get(id.into()) {
                 Ok(Some(book)) => {
                     if let Err(err) = s.lib.mark_opened(book.id) {
                         tracing::warn!(%err, "could not record opening");
                     }
+                    let at = at.and_then(|a| s.lib.annotation(a.into()).ok().flatten());
                     tracing::info!(id = book.id, title = %book.title, "open book");
                     drop(s);
                     crate::reader::Reader::open(&reader, &book);
-                    refresh(&ui, &state);
+                    if let Some(a) = at {
+                        reader.borrow().go_to(a.start);
+                    }
+                    // The library is reloaded when the book closes, not now:
+                    // it would stall the opening animation.
                 }
                 Ok(None) => tracing::warn!(id, "book not found"),
                 Err(err) => tracing::error!(%err, "could not load book"),
             }
         });
+        let open_at = open.clone();
+        ui.on_open_book(move |id| open(id, None));
+        ui.on_open_highlight(move |book, highlight| open_at(book, Some(highlight)));
     }
     {
         let state = state.clone();
@@ -162,14 +169,16 @@ pub fn install(
 }
 
 impl LibraryUi {
-    fn cover(&mut self, path: &Path) -> Option<Image> {
-        if let Some(img) = self.covers.get(path) {
-            return Some(img.clone());
+    fn cover(&mut self, path: &Path) -> Option<(Image, slint::Color)> {
+        if let Some(cover) = self.covers.get(path) {
+            return Some(cover.clone());
         }
         match Image::load_from_path(path) {
             Ok(img) => {
-                self.covers.insert(path.to_path_buf(), img.clone());
-                Some(img)
+                let tint = average_colour(&img).unwrap_or_default();
+                let cover = (img, tint);
+                self.covers.insert(path.to_path_buf(), cover.clone());
+                Some(cover)
             }
             Err(_) => {
                 tracing::warn!(?path, "could not load cover");
@@ -186,8 +195,10 @@ impl LibraryUi {
             author: book.author.as_str().into(),
             format: book.format.as_str().into(),
             has_cover: cover.is_some(),
-            cover: cover.unwrap_or_default(),
-            tint: tint_for(&book.hash),
+            tint: cover
+                .as_ref()
+                .map_or_else(|| tint_for(&book.hash), |(_, tint)| *tint),
+            cover: cover.map(|(img, _)| img).unwrap_or_default(),
             progress: book.progress as f32,
             is_new: book.last_opened_at.is_none(),
         }
@@ -200,6 +211,7 @@ impl LibraryUi {
 }
 
 fn refresh(ui: &AppWindow, state: &Shared) {
+    let started = std::time::Instant::now();
     let mut s = state.borrow_mut();
     let result = (|| -> livre_core::library::Result<()> {
         ui.set_library_count(s.lib.count()? as i32);
@@ -209,9 +221,26 @@ fn refresh(ui: &AppWindow, state: &Shared) {
             format: Some(Format::Pdf),
             ..Default::default()
         })?;
+        let more = reading.iter().skip(1).cloned().collect();
         ui.set_reading_books(s.items(reading));
+        ui.set_more_books(s.items(more));
         ui.set_recent_books(s.items(recent));
         ui.set_pdf_books(s.items(pdfs));
+        let finished = crate::stats::finished_this_year(&s.lib)?;
+        // On the shelf of books read, progress and "new" say nothing.
+        let shelf: Vec<BookItem> = finished
+            .iter()
+            .map(|b| BookItem {
+                progress: 0.0,
+                is_new: false,
+                ..s.book_item(b)
+            })
+            .collect();
+        ui.set_finished_books(ModelRc::new(VecModel::from(shelf)));
+        crate::stats::show(ui, &s.lib, &s.paths)?;
+        let (rows, summary) = highlight_rows(&s.lib.highlights_by_book()?);
+        ui.set_highlight_rows(ModelRc::new(VecModel::from(rows)));
+        ui.set_highlight_summary(summary.into());
         let folders: Vec<SharedString> = s
             .lib
             .watched_folders()?
@@ -225,6 +254,7 @@ fn refresh(ui: &AppWindow, state: &Shared) {
         tracing::error!(%err, "could not refresh library");
     }
     refresh_library_grid(ui, &mut s);
+    tracing::debug!(elapsed = ?started.elapsed(), "library refreshed");
 }
 
 fn refresh_library_grid(ui: &AppWindow, s: &mut LibraryUi) {
@@ -254,20 +284,83 @@ fn query_from_ui(ui: &AppWindow) -> Query {
     }
 }
 
+/// The Highlights page: a heading for each book, then what's marked in it.
+fn highlight_rows(books: &[(Book, Vec<livre_core::Annotation>)]) -> (Vec<HighlightRow>, String) {
+    let count = |n: usize| format!("{n} highlight{}", if n == 1 { "" } else { "s" });
+    let mut rows = Vec::new();
+    let mut total = 0;
+    for (book, notes) in books {
+        total += notes.len();
+        rows.push(HighlightRow {
+            book: book.id as i32,
+            id: -1,
+            title: book.title.as_str().into(),
+            // With one book, the page's own heading has the count.
+            detail: if books.len() == 1 {
+                book.author.as_str().into()
+            } else if book.author.is_empty() {
+                count(notes.len()).into()
+            } else {
+                format!("{}   ·   {}", book.author, count(notes.len())).into()
+            },
+            ..Default::default()
+        });
+        rows.extend(notes.iter().map(|a| {
+            HighlightRow {
+                book: book.id as i32,
+                id: a.id as i32,
+                detail: a.chapter.as_str().into(),
+                text: a
+                    .text
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .into(),
+                note: a.note.as_str().into(),
+                color: a.color.map_or(0, |c| c.index() as i32),
+                ..Default::default()
+            }
+        }));
+    }
+    let summary = match books.len() {
+        0 => String::new(),
+        1 => count(total),
+        n => format!("{} in {n} books", count(total)),
+    };
+    (rows, summary)
+}
+
+/// The average colour of a cover, from a coarse grid of its pixels.
+fn average_colour(img: &Image) -> Option<slint::Color> {
+    let pixels = img.to_rgba8()?;
+    let width = pixels.width() as usize;
+    let (mut sum, mut n) = ([0u64; 3], 0u64);
+    for row in pixels.as_slice().chunks(width.max(1)).step_by(8) {
+        for p in row.iter().step_by(8) {
+            sum[0] += u64::from(p.r);
+            sum[1] += u64::from(p.g);
+            sum[2] += u64::from(p.b);
+            n += 1;
+        }
+    }
+    let mean = |i: usize| sum[i].checked_div(n).map(|v| v as u8);
+    Some(slint::Color::from_rgb_u8(mean(0)?, mean(1)?, mean(2)?))
+}
+
 /// Book-cloth colours for generated covers, picked by content hash so a book
 /// always keeps its colour.
 fn tint_for(hash: &str) -> slint::Color {
     const CLOTH: [(u8, u8, u8); 10] = [
-        (0x2d, 0x40, 0x59), // navy
-        (0x2f, 0x5d, 0x50), // forest
-        (0x7a, 0x2e, 0x3a), // burgundy
-        (0x9a, 0x6b, 0x22), // ochre
-        (0x4a, 0x5a, 0x6a), // slate
-        (0x5b, 0x3a, 0x5e), // plum
-        (0x2a, 0x6f, 0x73), // teal
-        (0x9c, 0x4a, 0x2f), // rust
-        (0x3d, 0x4f, 0x2e), // moss
-        (0x6b, 0x4a, 0x3a), // leather
+        (0x24, 0x40, 0x6e), // navy
+        (0x1d, 0x66, 0x50), // forest
+        (0x8e, 0x2c, 0x40), // burgundy
+        (0xb5, 0x74, 0x1c), // ochre
+        (0x46, 0x5d, 0x78), // slate
+        (0x66, 0x3a, 0x78), // plum
+        (0x12, 0x70, 0x7a), // teal
+        (0xb2, 0x4d, 0x2a), // rust
+        (0x50, 0x66, 0x2c), // moss
+        (0x7c, 0x4e, 0x36), // leather
     ];
     let n = u8::from_str_radix(hash.get(..2).unwrap_or("0"), 16).unwrap_or(0) as usize;
     let (r, g, b) = CLOTH[n % CLOTH.len()];
@@ -526,6 +619,19 @@ mod tests {
         assert_eq!(tint_for("ab12"), tint_for("ab99"));
         let _ = tint_for("");
         let _ = tint_for("zz");
+    }
+
+    #[test]
+    fn average_colour_of_a_cover() {
+        use slint::{Rgba8Pixel, SharedPixelBuffer};
+        let mut px = SharedPixelBuffer::<Rgba8Pixel>::new(16, 16);
+        for (i, p) in px.make_mut_slice().iter_mut().enumerate() {
+            let v = if i % 16 < 8 { 0 } else { 200 };
+            *p = Rgba8Pixel::new(v, 50, 10, 255);
+        }
+        let colour = average_colour(&Image::from_rgba8(px)).unwrap();
+        assert_eq!(colour, slint::Color::from_rgb_u8(100, 50, 10));
+        assert!(average_colour(&Image::default()).is_none());
     }
 
     #[test]

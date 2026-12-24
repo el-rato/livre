@@ -19,17 +19,27 @@ livre-pdf.workspace = true
 livre-render.workspace = true
 livre-dict.workspace = true
 livre-tts.workspace = true
+livre-ai.workspace = true
 ureq.workspace = true
 image.workspace = true
 rfd.workspace = true
-arboard = { version = "3", default-features = false }
+arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
 anyhow.workspace = true
 flate2 = "1"
+serde_json.workspace = true
+sha2 = "0.11"
+tar = { version = "0.4", default-features = false }
 chrono.workspace = true
 slint.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tracing-appender.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.101"
 
 [build-dependencies]
 slint-build.workspace = true
@@ -37,6 +47,7 @@ winresource = "0.1"
 flate2 = "1"
 
 [dev-dependencies]
+tempfile.workspace = true
 livre-pdf = { workspace = true, features = ["testing"] }
 
 [lints]

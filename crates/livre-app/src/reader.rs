@@ -28,15 +28,19 @@ use slint::{
 use crate::{AppWindow, ReaderColors, ReaderState, ReaderSwatch, ScrollPage, ThumbItem, TocItem};
 
 mod annotate;
+mod assist;
 mod define;
 mod epub;
 mod pdf;
+mod reading;
 mod reflow;
 mod search;
 mod speech;
 
 use search::{Found, Search, SearchCmd};
 use speech::{Speech, SpeechCmd};
+
+use crate::stats::Place;
 
 use annotate::{NoteCmd, NoteHit, Notes, NotesUi, SelectPhase, SelectionInfo};
 
@@ -90,6 +94,11 @@ const QUIET_AFTER_TURN: Duration = Duration::from_millis(600);
 const CURL_IN_FLIGHT: u32 = 2;
 /// A drag commits once the sheet has travelled this far.
 const CURL_COMMIT: f32 = 0.22;
+
+/// Put `text` on the clipboard; whether that worked.
+pub fn copy_text(text: &str) -> bool {
+    annotate::copy_to_clipboard(text)
+}
 
 fn nearest(values: &[f32], v: f32) -> usize {
     values
@@ -152,6 +161,9 @@ fn theme_spec(t: ReaderTheme) -> ThemeSpec {
         ),
         ReaderTheme::Oled => s(
             "OLED", 0x000000, 0xC9C9CE, 0x7A7A80, 0x161618, 0x262628, 0xFF9F43, 0xFFB46E, true,
+        ),
+        ReaderTheme::Contrast => s(
+            "Contrast", 0x000000, 0xFFFFFF, 0xD6D6D6, 0x000000, 0xA0A0A0, 0xFFD60A, 0xFFE45C, true,
         ),
     }
 }
@@ -251,6 +263,10 @@ enum Cmd {
     Note(NoteCmd),
     Search(SearchCmd),
     Speech(SpeechCmd),
+    /// The text read so far, for a recap.
+    RecapText {
+        token: u64,
+    },
 }
 
 impl Cmd {
@@ -284,12 +300,18 @@ struct Frame {
     page_hint: String,
     progress: f32,
     toc_current: Option<usize>,
+    /// Where the page is in the book, once all pages are counted.
+    place: Option<Place>,
     /// Zoom in effect (page view; 1 elsewhere).
     zoom: f32,
     /// The PDF page being read, if this is a PDF.
     pdf_page: Option<usize>,
     /// Highlights on the current page, for clicks.
     hits: Vec<NoteHit>,
+    /// Where text can be selected on the current page.
+    text_box: Option<livre_layout::Rect>,
+    /// The words on the current page, for screen readers.
+    text: String,
     bookmarked: bool,
 }
 
@@ -337,6 +359,12 @@ enum Msg {
         paused: bool,
         error: Option<String>,
     },
+    /// The text before the reading position (empty: none, or no text view).
+    RecapText {
+        token: u64,
+        text: String,
+        chapter: String,
+    },
 }
 
 /// Position: (section, page within it). EPUB sections are spine documents;
@@ -349,6 +377,7 @@ struct Labels {
     page_label: String,
     page_hint: String,
     toc_current: Option<usize>,
+    place: Option<Place>,
 }
 
 /// A book format, as the reader worker sees it: positions, pages and labels.
@@ -566,6 +595,14 @@ impl Worker {
             Cmd::Note(cmd) => self.handle_note(cmd),
             Cmd::Search(cmd) => self.handle_search(cmd),
             Cmd::Speech(cmd) => self.handle_speech(cmd),
+            Cmd::RecapText { token } => {
+                let (text, chapter) = self.text_so_far();
+                (self.send)(Msg::RecapText {
+                    token,
+                    text,
+                    chapter,
+                });
+            }
             Cmd::Curl {
                 forward,
                 corner,
@@ -773,6 +810,8 @@ impl Worker {
         let bookmarked = self.bookmarked(pos);
         let frame = Frame {
             hits: Vec::new(),
+            text_box: None,
+            text: String::new(),
             bookmarked,
             seq: self.seq,
             pages: [None, None, None],
@@ -784,6 +823,7 @@ impl Worker {
             page_hint: labels.page_hint,
             progress: self.source.progress(pos),
             toc_current: labels.toc_current,
+            place: labels.place,
             zoom: 1.0,
             pdf_page,
         };
@@ -807,8 +847,19 @@ impl Worker {
         };
         let (_, hits) = self.marks(pos);
         let bookmarked = self.bookmarked(pos);
+        let text_box = self
+            .source
+            .chapter_ready(pos.0)
+            .and_then(|chapter| chapter.text_box(pos.1));
+        let text = self
+            .source
+            .chapter_ready(pos.0)
+            .map(|chapter| chapter.slice(chapter.page_range(pos.1)).trim().to_string())
+            .unwrap_or_default();
         let frame = Frame {
             hits,
+            text_box,
+            text,
             bookmarked,
             zoom,
             pdf_page,
@@ -822,6 +873,7 @@ impl Worker {
             page_hint: labels.page_hint,
             progress: self.source.progress(pos),
             toc_current: labels.toc_current,
+            place: labels.place,
         };
         (self.send)(Msg::Frame(Box::new(frame)));
     }
@@ -926,6 +978,16 @@ pub struct Reader {
     search_current: i32,
     sleep_timer: Timer,
     sleep_index: usize,
+    /// The passage the Explain card is about, for Simpler / More detail.
+    explain_input: Option<livre_ai::PromptInput>,
+    /// Offer a recap once the book is on screen (back after a break).
+    recap_due: bool,
+    recap_token: u64,
+    recap_timer: Timer,
+    /// Reading time of the open book.
+    reading: Option<reading::Reading>,
+    reading_timer: Timer,
+    stats_db: Option<Library>,
 }
 
 pub type Shared = Rc<RefCell<Reader>>;
@@ -969,6 +1031,13 @@ pub fn install(ui: &AppWindow, paths: &AppPaths) -> Shared {
         search_current: -1,
         sleep_timer: Timer::default(),
         sleep_index: 0,
+        explain_input: None,
+        recap_due: false,
+        recap_token: 0,
+        recap_timer: Timer::default(),
+        reading: None,
+        reading_timer: Timer::default(),
+        stats_db: None,
     }));
     READER.with(|r| *r.borrow_mut() = Some(reader.clone()));
 
@@ -1000,7 +1069,7 @@ pub fn install(ui: &AppWindow, paths: &AppPaths) -> Shared {
     let r = reader.clone();
     state.on_turn(move |delta| Reader::turn(&r, delta));
     let r = reader.clone();
-    state.on_activity(move || r.borrow().activity());
+    state.on_activity(move || r.borrow_mut().activity());
     let r = reader.clone();
     state.on_close(move || r.borrow_mut().close());
     let r = reader.clone();
@@ -1009,8 +1078,9 @@ pub fn install(ui: &AppWindow, paths: &AppPaths) -> Shared {
     state.on_scrub(move |f| r.borrow().send(Cmd::Scrub(f)));
     let r = reader.clone();
     state.on_set_theme(move |i| {
-        r.borrow_mut()
-            .update_prefs(|p| p.theme = ReaderTheme::ALL[(i as usize).min(6)]);
+        r.borrow_mut().update_prefs(|p| {
+            p.theme = ReaderTheme::ALL[(i as usize).min(ReaderTheme::ALL.len() - 1)]
+        });
     });
     let r = reader.clone();
     state.on_set_font(move |i| {
@@ -1076,6 +1146,7 @@ pub fn install(ui: &AppWindow, paths: &AppPaths) -> Shared {
     define::install(ui, &reader);
     search::install(ui, &reader);
     speech::install(ui, &reader);
+    assist::install(ui, &reader);
 
     let r = reader.clone();
     ui.on_window_resized(move || r.borrow().schedule_relayout());
@@ -1175,6 +1246,11 @@ fn with_reader(f: impl FnOnce(&mut Reader)) {
     });
 }
 
+/// Livre is quitting, maybe with a book open: keep its reading time.
+pub fn save_on_exit() {
+    with_reader(Reader::end_reading);
+}
+
 /// Deliver a worker message on the UI thread.
 fn deliver(msg: Msg) {
     READER.with(|r| {
@@ -1250,6 +1326,9 @@ impl Reader {
         me.images = Default::default();
         me.toc.set_vec(Vec::new());
         me.reset_notes();
+        me.reset_ai();
+        me.recap_due = assist::recap_due(&me.paths, book);
+        me.start_reading(book);
 
         let state = ui.global::<ReaderState>();
         state.set_book_title(book.title.clone().into());
@@ -1260,6 +1339,7 @@ impl Reader {
         state.set_animate(false);
         state.set_panel(0);
         state.set_controls(false);
+        state.set_hovered(0);
         state.set_page_label("".into());
         state.set_chapter_title("".into());
         state.set_has_prev(false);
@@ -1335,6 +1415,11 @@ impl Reader {
         }
     }
 
+    /// Show `loc` in the open book.
+    pub fn go_to(&self, loc: Locator) {
+        self.send(Cmd::GoTo(loc));
+    }
+
     /// Page size in logical px and the device scale.
     fn viewport(&self) -> (Viewport, f32) {
         let Some(ui) = self.weak.upgrade() else {
@@ -1404,7 +1489,9 @@ impl Reader {
             }
             Msg::Failed(text) => {
                 me.session = None;
+                me.end_reading();
                 ui.set_reader_open(false);
+                ui.invoke_refresh_requested();
                 ui.invoke_show_toast(text.into());
             }
             Msg::Curl { token, page } => {
@@ -1447,6 +1534,11 @@ impl Reader {
                 total,
             } => me.receive_search(token, found, total),
             Msg::Speech { on, paused, error } => me.receive_speech(on, paused, error),
+            Msg::RecapText {
+                token,
+                text,
+                chapter,
+            } => me.receive_recap_text(token, text, chapter),
             msg @ (Msg::Selection(_) | Msg::Annotations(_) | Msg::EditNote { .. }) => {
                 me.receive_note_msg(&state, msg);
             }
@@ -1481,7 +1573,8 @@ impl Reader {
         state.set_has_next(frame.has_next);
         state.set_chapter_title(frame.chapter_title.into());
         state.set_page_label(frame.page_label.into());
-        state.set_page_hint(frame.page_hint.into());
+        let time_left = frame.place.and_then(|p| self.reading_moved(p));
+        state.set_page_hint(time_left.unwrap_or(frame.page_hint).into());
         state.set_progress(frame.progress);
         self.zoom = frame.zoom;
         if let Some(page) = frame.pdf_page {
@@ -1493,7 +1586,13 @@ impl Reader {
             format!("{}%", (frame.zoom * 100.0).round()).into()
         });
         state.set_loading(false);
+        if self.recap_due && frame.progress > 0.0 {
+            self.recap_on_open();
+        }
         self.notes.hits = frame.hits;
+        state.set_page_text(frame.text.into());
+        let text = frame.text_box.map(|r| annotate::page_rect(&r));
+        state.set_text_box(text.unwrap_or_default());
         state.set_bookmarked(frame.bookmarked);
         for i in 0..self.toc.row_count() {
             if let Some(mut item) = self.toc.row_data(i) {
@@ -1804,7 +1903,14 @@ impl Reader {
     }
 
     /// Mouse movement: show the controls, hide them after a short pause.
-    fn activity(&self) {
+    fn activity(&mut self) {
+        self.reading_activity();
+        self.show_controls();
+    }
+
+    /// Show the bars; they hide after a moment, unless a panel is open or
+    /// the pointer rests on them.
+    fn show_controls(&self) {
         let Some(ui) = self.weak.upgrade() else {
             return;
         };
@@ -1819,7 +1925,12 @@ impl Reader {
             move || {
                 if let Some(ui) = weak.upgrade() {
                     let state = ui.global::<ReaderState>();
-                    if state.get_panel() == 0 {
+                    if state.get_hovered() > 0 {
+                        // Ask again later (off this timer's own callback).
+                        let _ = slint::invoke_from_event_loop(|| {
+                            with_reader(|me| me.show_controls());
+                        });
+                    } else if state.get_panel() == 0 {
                         state.set_controls(false);
                     }
                 }
@@ -1829,7 +1940,9 @@ impl Reader {
 
     fn close(&mut self) {
         self.session = None;
+        self.end_reading();
         self.reset_notes();
+        self.reset_ai();
         self.stop_thumbs();
         self.end_scroll();
         self.reset_curl();

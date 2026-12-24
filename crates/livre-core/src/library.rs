@@ -403,12 +403,14 @@ impl Library {
 
     pub fn continue_reading(&self, limit: usize) -> Result<Vec<Book>> {
         self.select_where(
-            "last_opened_at IS NOT NULL AND finished_at IS NULL ORDER BY last_opened_at DESC",
+            // A finished book comes back once it's being read again.
+            "last_opened_at IS NOT NULL AND (finished_at IS NULL OR progress < 0.97) \
+             ORDER BY last_opened_at DESC",
             limit,
         )
     }
 
-    fn select_where(&self, clause: &str, limit: usize) -> Result<Vec<Book>> {
+    pub(crate) fn select_where(&self, clause: &str, limit: usize) -> Result<Vec<Book>> {
         let sql = format!("SELECT {BOOK_COLUMNS} FROM books WHERE {clause} LIMIT ?1");
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([limit as i64], book_from_row)?;

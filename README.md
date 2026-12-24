@@ -22,6 +22,12 @@ cd Livre-*-linux-x64
 Livre then appears in your app launcher and opens EPUB and PDF files. Remove it with `./install.sh --uninstall`. You can
 also skip installing and run `./livre` directly.
 
+## Updating
+
+From version 0.3.0 on, Livre updates itself: **Settings → Updates**. It looks for a new version when it starts (you can
+turn that off) and downloads it only when you click *Update*. Older versions need one last manual download from the
+Releases page.
+
 ## Build & run
 
 You need Rust (stable, via [rustup](https://rustup.rs)). The version is pinned by `rust-toolchain.toml`.

@@ -218,6 +218,33 @@ impl Chapter {
         (start + lead)..(end - tail).max(start + lead)
     }
 
+    /// The paragraph around `offset`, without the spaces at its ends.
+    pub fn paragraph_at(&self, offset: usize) -> Range<usize> {
+        let text = &self.text;
+        let offset = floor_char(text, offset.min(text.len()));
+        let start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+        let end = text[offset..].find('\n').map_or(text.len(), |i| offset + i);
+        let s = &text[start..end];
+        let lead = s.len() - s.trim_start().len();
+        let len = s.trim().len();
+        (start + lead)..(start + lead + len)
+    }
+
+    /// The part of page `page` its text covers: the full column width, from
+    /// the first line to the last. `None` on a page without text.
+    pub fn text_box(&self, page: usize) -> Option<Rect> {
+        let lines = self.page_lines(page);
+        let top = lines.iter().map(|l| l.top).reduce(f32::min)?;
+        let bottom = lines.iter().map(|l| l.bottom).reduce(f32::max)?;
+        let (ox, oy) = self.origin;
+        Some(Rect {
+            x: ox,
+            y: oy + top,
+            w: (self.viewport.width - 2.0 * ox).max(0.0),
+            h: bottom - top,
+        })
+    }
+
     /// The sentence around `offset`: from after the previous sentence end
     /// (or paragraph break) to the next.
     pub fn sentence_at(&self, offset: usize) -> Range<usize> {

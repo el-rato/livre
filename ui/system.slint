@@ -1,0 +1,163 @@
+// Settings about Livre and the system: which files it opens, problem reports.
+import { Theme, Icons } from "theme.slint";
+import { Toggle } from "ai.slint";
+import { GhostButton, Icon, KeyNav, RowLine, SettingsGroup, SettingsRow } from "components.slint";
+
+// Where looking for a new version has got to.
+export enum UpdateStep { idle, checking, current, available, downloading, ready, failed }
+
+export global SystemState {
+    in-out property <bool> opens-epub;
+    in-out property <bool> opens-pdf;
+    // The result of the last change, or an explanation.
+    in-out property <string> open-status;
+    // Problem reports kept on this computer.
+    in-out property <int> reports;
+    in-out property <string> version;
+
+    in-out property <UpdateStep> update-step;
+    // The new version's number.
+    in-out property <string> update-version;
+    // The download, 0..1.
+    in-out property <float> update-progress;
+    // What went wrong.
+    in-out property <string> update-message;
+    in-out property <bool> update-automatic: true;
+    callback update-check();
+    callback update-install();
+    callback update-restart();
+    callback update-page();
+    callback update-set-automatic(bool);
+
+    // 0 EPUB · 1 PDF
+    callback make-default(int);
+    callback copy-report();
+    callback show-reports();
+    callback clear-reports();
+}
+
+component DefaultRow inherits SettingsRow {
+    in property <bool> done;
+    callback clicked;
+    HorizontalLayout {
+        if root.done: HorizontalLayout {
+            spacing: 6px;
+            Icon {
+                source: Icons.check;
+                size: 16px;
+                tint: Theme.accent;
+            }
+            Text {
+                text: "Livre";
+                font-size: 13px;
+                color: Theme.text-secondary;
+                vertical-alignment: center;
+            }
+        }
+        if !root.done: GhostButton {
+            text: "Open with Livre";
+            clicked => { KeyNav.reset(); root.clicked(); }
+        }
+    }
+}
+
+component UpdateSettings inherits SettingsGroup {
+    property <UpdateStep> step: SystemState.update-step;
+    title: "Updates";
+    footer: "Livre asks GitHub for the newest version number, and sends nothing about you or your books. It downloads only when you say so.";
+    SettingsRow {
+        title: root.step == UpdateStep.available ? "Livre " + SystemState.update-version + " is out"
+            : root.step == UpdateStep.downloading ? "Downloading Livre " + SystemState.update-version
+            : root.step == UpdateStep.ready ? "Livre " + SystemState.update-version + " is installed"
+            : "Livre " + SystemState.version;
+        detail: root.step == UpdateStep.checking ? "Looking for a new version…"
+            : root.step == UpdateStep.current ? "You have the newest version."
+            : root.step == UpdateStep.available ? "You have " + SystemState.version + "."
+            : root.step == UpdateStep.downloading ? round(SystemState.update-progress * 100) + "%"
+            : root.step == UpdateStep.ready ? "Restart to use it. Your place in the book is kept."
+            : root.step == UpdateStep.failed ? SystemState.update-message : "";
+        HorizontalLayout {
+            spacing: 6px;
+            if root.step == UpdateStep.available: GhostButton {
+                text: "What's new";
+                clicked => { SystemState.update-page(); }
+            }
+            if root.step == UpdateStep.available: GhostButton {
+                text: "Update";
+                clicked => { KeyNav.reset(); SystemState.update-install(); }
+            }
+            if root.step == UpdateStep.ready: GhostButton {
+                text: "Restart";
+                clicked => { KeyNav.reset(); SystemState.update-restart(); }
+            }
+            if root.step == UpdateStep.failed: GhostButton {
+                text: "Download page";
+                clicked => { SystemState.update-page(); }
+            }
+            if root.step == UpdateStep.idle || root.step == UpdateStep.current || root.step == UpdateStep.failed: GhostButton {
+                text: root.step == UpdateStep.failed ? "Try again" : "Check now";
+                clicked => { KeyNav.reset(); SystemState.update-check(); }
+            }
+        }
+    }
+    if root.step == UpdateStep.downloading: Rectangle {
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.separator;
+        Rectangle {
+            x: 0;
+            width: parent.width * SystemState.update-progress;
+            border-radius: 2px;
+            background: Theme.accent;
+            animate width { duration: Theme.normal; easing: ease-out; }
+        }
+    }
+    RowLine { }
+    SettingsRow {
+        title: "Look for updates when Livre starts";
+        Toggle {
+            name: "Look for updates when Livre starts";
+            checked: SystemState.update-automatic;
+            toggled(on) => { SystemState.update-automatic = on; SystemState.update-set-automatic(on); }
+        }
+    }
+}
+
+export component SystemSettings inherits VerticalLayout {
+    alignment: start;
+    spacing: 22px;
+
+    UpdateSettings { }
+
+    SettingsGroup {
+        title: "Files";
+        footer: SystemState.open-status != "" ? SystemState.open-status
+            : "What opens when you double-click a book in your file manager.";
+        DefaultRow {
+            title: "EPUB books";
+            done: SystemState.opens-epub;
+            clicked => { SystemState.make-default(0); }
+        }
+        RowLine { }
+        DefaultRow {
+            title: "PDFs";
+            done: SystemState.opens-pdf;
+            clicked => { SystemState.make-default(1); }
+        }
+    }
+
+    SettingsGroup {
+        title: "Problem reports";
+        footer: "If something goes wrong, Livre writes down what happened, on this computer only. Nothing is sent. Livre " + SystemState.version + ".";
+        SettingsRow {
+            title: SystemState.reports == 0 ? "No problems so far"
+                : SystemState.reports == 1 ? "1 report" : SystemState.reports + " reports";
+            if SystemState.reports > 0: HorizontalLayout {
+                spacing: 2px;
+                GhostButton { text: "Copy latest"; clicked => { SystemState.copy-report(); } }
+                GhostButton { text: "Show"; clicked => { SystemState.show-reports(); } }
+                GhostButton { text: "Clear"; clicked => { KeyNav.reset(); SystemState.clear-reports(); } }
+            }
+        }
+    }
+}

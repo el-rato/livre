@@ -1,6 +1,7 @@
 //! SQLite connection setup and schema migrations (tracked with `PRAGMA user_version`).
 
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use rusqlite::Connection;
 
@@ -62,9 +63,53 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX annotations_book ON annotations(book_id);
     "#,
+    // v5: AI answers (keyed by a hash of feature, model and prompt) and a
+    // monthly usage counter.
+    r#"
+    CREATE TABLE ai_cache (
+        key        TEXT    PRIMARY KEY,
+        book_id    INTEGER REFERENCES books(id) ON DELETE CASCADE,
+        feature    TEXT    NOT NULL,
+        response   TEXT    NOT NULL,
+        model      TEXT    NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    CREATE TABLE ai_usage (
+        month         TEXT    PRIMARY KEY,
+        requests      INTEGER NOT NULL DEFAULT 0,
+        input_tokens  INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0
+    );
+    "#,
+    // v6: reading sessions, and the days the daily goal was met. Sessions
+    // outlive their book: the time was still spent reading.
+    r#"
+    CREATE TABLE sessions (
+        id             INTEGER PRIMARY KEY,
+        book_id        INTEGER REFERENCES books(id) ON DELETE SET NULL,
+        day            INTEGER NOT NULL,
+        started_at     INTEGER NOT NULL,
+        ended_at       INTEGER NOT NULL,
+        seconds_active INTEGER NOT NULL,
+        pages_turned   INTEGER NOT NULL,
+        speed_seconds  REAL    NOT NULL,
+        speed_fraction REAL    NOT NULL
+    );
+    CREATE INDEX sessions_day ON sessions(day);
+    CREATE INDEX sessions_book ON sessions(book_id);
+    CREATE TABLE goal_days (
+        day INTEGER PRIMARY KEY
+    );
+    "#,
 ];
 
+/// One connection sets up the database at a time: at startup the window and a
+/// background import both open it, and SQLite reports "locked" at once (without
+/// waiting) when two of them switch to WAL or upgrade the schema together.
+static SETUP: Mutex<()> = Mutex::new(());
+
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
+    let _setup = SETUP.lock().unwrap_or_else(PoisonError::into_inner);
     let conn = Connection::open(path)?;
     configure(&conn)?;
     migrate(&conn)?;
@@ -101,6 +146,19 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_a_new_database_from_many_threads() {
+        for _ in 0..20 {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("t.db");
+            std::thread::scope(|s| {
+                for _ in 0..4 {
+                    s.spawn(|| open(&path).unwrap());
+                }
+            });
+        }
+    }
 
     #[test]
     fn migrates_to_latest_and_is_idempotent() {

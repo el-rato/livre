@@ -4,7 +4,7 @@ members = ["crates/*"]
 default-members = ["crates/livre-app"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.96"
 license = "MIT OR Apache-2.0"
@@ -17,6 +17,7 @@ livre-pdf = { path = "crates/livre-pdf" }
 livre-render = { path = "crates/livre-render" }
 livre-dict = { path = "crates/livre-dict" }
 livre-tts = { path = "crates/livre-tts" }
+livre-ai = { path = "crates/livre-ai" }
 
 zip = { version = "2", default-features = false, features = ["deflate"] }
 quick-xml = { version = "0.37", features = ["escape-html"] }
@@ -80,6 +81,8 @@ opt-level = 3
 [profile.dev.package.livre-render]
 opt-level = 3
 [profile.dev.package.livre-epub]
+opt-level = 3
+[profile.dev.package.livre-dict]
 opt-level = 3
 [profile.dev.package.livre-pdf]
 opt-level = 3

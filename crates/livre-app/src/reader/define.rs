@@ -2,17 +2,19 @@
 //!
 //! The dictionary (Open English WordNet) is downloaded the first time it's
 //! needed and indexed into `<data>/dict/`; lookups run off the UI thread.
+//! The text around the selection goes along, so the meaning that fits the
+//! sentence comes first.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use livre_core::AppPaths;
-use livre_dict::{Dictionary, Entry};
+use livre_dict::{Definition, Dictionary, Entry, Reading};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use super::{Reader, Shared, with_reader};
-use crate::{DefineRow, ReaderState};
+use crate::{DefineRow, DefineWord, ReaderState};
 
 /// One download/build at a time.
 static PREPARING: Mutex<()> = Mutex::new(());
@@ -100,41 +102,99 @@ fn prepare(paths: &AppPaths, status: &dyn Fn(String)) -> Result<Dictionary, Stri
     Dictionary::open(&db).map_err(|err| err.to_string())
 }
 
-fn rows(entries: &[Entry]) -> Vec<DefineRow> {
-    let mut out = Vec::new();
-    for e in entries {
-        out.push(DefineRow {
-            header: e.lemma.clone().into(),
-            pos: e.pos.label().into(),
-            ..Default::default()
-        });
-        for (i, s) in e.senses.iter().take(8).enumerate() {
-            out.push(DefineRow {
-                number: i as i32 + 1,
-                definition: s.definition.clone().into(),
-                example: s
-                    .examples
-                    .first()
-                    .map(|x| format!("“{x}”"))
-                    .unwrap_or_default()
-                    .into(),
-                synonyms: s
-                    .synonyms
-                    .iter()
-                    .take(5)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
-                    .into(),
-                ..Default::default()
-            });
+fn header(e: &Entry) -> DefineRow {
+    DefineRow {
+        header: e.lemma.clone().into(),
+        pos: e.pos.label().into(),
+        ..Default::default()
+    }
+}
+
+/// A word of the sentence, with its one meaning there.
+fn word(e: &Entry) -> DefineWord {
+    DefineWord {
+        word: e.lemma.clone().into(),
+        pos: e.pos.label().into(),
+        definition: e
+            .senses
+            .first()
+            .map(|s| s.definition.clone())
+            .unwrap_or_default()
+            .into(),
+    }
+}
+
+/// What the card shows.
+#[derive(Default)]
+struct Card {
+    /// The dictionary entry with the meaning that fits.
+    rows: Vec<DefineRow>,
+    /// Its other meanings, behind a button.
+    extra: Vec<DefineRow>,
+    /// How many meanings are behind the button.
+    more: usize,
+    /// The words of the sentence, or of the passage.
+    words: Vec<DefineWord>,
+    sentence: String,
+    /// A line above the rows (empty for none).
+    status: String,
+}
+
+fn card(reading: &Reading) -> Card {
+    let mut out = Card {
+        sentence: reading.sentence.clone(),
+        words: reading.others.iter().map(word).collect(),
+        ..Default::default()
+    };
+    match &reading.found {
+        Definition::Term { entries, .. } if entries.is_empty() => {
+            out.status = "Not in the dictionary.".into();
+        }
+        Definition::Term { entries, fits } => {
+            for (n, e) in entries.iter().enumerate() {
+                let rows = if n == 0 {
+                    &mut out.rows
+                } else {
+                    &mut out.extra
+                };
+                rows.push(header(e));
+                for (i, s) in e.senses.iter().take(8).enumerate() {
+                    let first = n == 0 && i == 0;
+                    out.more += usize::from(!first);
+                    let synonyms: Vec<_> = s.synonyms.iter().take(5).cloned().collect();
+                    let rows = if first { &mut out.rows } else { &mut out.extra };
+                    rows.push(DefineRow {
+                        number: i as i32 + 1,
+                        // Only worth saying when there was a choice.
+                        best: *fits && first && (entries.len() > 1 || e.senses.len() > 1),
+                        definition: s.definition.clone().into(),
+                        example: s
+                            .examples
+                            .first()
+                            .map(|x| format!("“{x}”"))
+                            .unwrap_or_default()
+                            .into(),
+                        synonyms: synonyms.join(", ").into(),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        Definition::Passage { parts, .. } if parts.is_empty() => {
+            out.status = "None of these words are in the dictionary.".into();
+        }
+        Definition::Passage { parts, more } => {
+            out.words = parts.iter().map(word).collect();
+            if *more {
+                out.status = format!("The first {} words:", livre_dict::MAX_PARTS);
+            }
         }
     }
     out
 }
 
-/// Show `text` in the UI's define card (status line, or the entries).
-fn show(token: u64, status: Option<String>, entries: Option<Vec<Entry>>) {
+/// Show a status line, or what was found, in the define card.
+fn show(token: u64, found: Result<Reading, String>) {
     let _ = slint::invoke_from_event_loop(move || {
         with_reader(|me| {
             if me.define_token != token {
@@ -142,15 +202,17 @@ fn show(token: u64, status: Option<String>, entries: Option<Vec<Entry>>) {
             }
             let Some(ui) = me.weak.upgrade() else { return };
             let state = ui.global::<ReaderState>();
-            if let Some(entries) = entries {
-                state.set_define_status(if entries.is_empty() {
-                    "No definition found.".into()
-                } else {
-                    "".into()
-                });
-                state.set_define_rows(ModelRc::new(VecModel::from(rows(&entries))));
-            } else if let Some(status) = status {
-                state.set_define_status(status.into());
+            match found {
+                Ok(found) => {
+                    let card = card(&found);
+                    state.set_define_status(card.status.into());
+                    state.set_define_sentence(card.sentence.into());
+                    state.set_define_more(card.more as i32);
+                    state.set_define_rows(ModelRc::new(VecModel::from(card.rows)));
+                    state.set_define_extra(ModelRc::new(VecModel::from(card.extra)));
+                    state.set_define_words(ModelRc::new(VecModel::from(card.words)));
+                }
+                Err(status) => state.set_define_status(status.into()),
             }
         });
     });
@@ -162,6 +224,7 @@ pub(super) fn install(ui: &crate::AppWindow, reader: &Shared) {
     state.on_define_selection(move || Reader::define(&r));
     let r = reader.clone();
     state.on_close_define(move || {
+        crate::ai::with(|s| s.cancel(crate::ai::Slot::Word));
         if let Some(ui) = r.borrow().weak.upgrade() {
             ui.global::<ReaderState>().set_define_open(false);
         }
@@ -174,32 +237,39 @@ impl Reader {
         let Some(text) = me.selected_text() else {
             return;
         };
-        let word: String = text
-            .split_whitespace()
-            .take(4)
-            .collect::<Vec<_>>()
-            .join(" ");
+        // All of it, on one line.
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         let Some(ui) = me.weak.upgrade() else { return };
         let state = ui.global::<ReaderState>();
         me.define_token += 1;
         let token = me.define_token;
         state.set_popover(0);
-        state.set_define_word(
-            word.trim_matches(|c: char| !c.is_alphanumeric())
-                .to_string()
-                .into(),
-        );
+        let passage = text.split_whitespace().count() > super::assist::PHRASE_WORDS;
+        let shown = if passage {
+            text.as_str()
+        } else {
+            text.trim_matches(|c: char| !c.is_alphanumeric())
+        };
+        state.set_define_word(shown.into());
+        state.set_define_passage(passage);
         state.set_define_rows(ModelRc::default());
+        state.set_define_words(ModelRc::default());
+        state.set_define_sentence("".into());
+        state.set_define_more(0);
+        state.set_define_all(false);
         state.set_define_status("Looking up…".into());
         state.set_define_open(true);
+        crate::ai::with(|s| s.cancel(crate::ai::Slot::Explain));
+        me.define_in_context(shown);
+        let around = me.notes.around.clone();
         let paths = me.paths.clone();
         let spawned = std::thread::Builder::new()
             .name("define".into())
             .spawn(move || {
-                let status = |s: String| show(token, Some(s), None);
+                let status = |s: String| show(token, Err(s));
                 match prepare(&paths, &status) {
-                    Ok(dict) => match dict.lookup(&word) {
-                        Ok(entries) => show(token, None, Some(entries)),
+                    Ok(dict) => match dict.read(&text, &around.before, &around.after) {
+                        Ok(found) => show(token, Ok(found)),
                         Err(err) => status(format!("Couldn't look that up: {err}")),
                     },
                     Err(text) => {
@@ -211,5 +281,48 @@ impl Reader {
         if let Err(err) = spawned {
             tracing::error!(%err, "could not start the dictionary thread");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use livre_dict::{Pos, Sense};
+
+    fn entry(lemma: &str, meanings: &[&str]) -> Entry {
+        Entry {
+            lemma: lemma.into(),
+            pos: Pos::Noun,
+            senses: meanings
+                .iter()
+                .map(|m| Sense {
+                    definition: m.to_string(),
+                    examples: vec![],
+                    synonyms: vec![],
+                    proper: false,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn only_the_meaning_here_is_shown_at_first() {
+        let card = card(&Reading {
+            found: Definition::Term {
+                entries: vec![
+                    entry("bank", &["river side", "money house"]),
+                    entry("bank", &["to tilt"]),
+                ],
+                fits: true,
+            },
+            sentence: "They sat on the bank.".into(),
+            others: vec![entry("sit", &["be seated"])],
+        });
+        assert_eq!(card.rows.len(), 2); // the headword and one meaning
+        assert_eq!(card.rows[1].definition, "river side");
+        assert!(card.rows[1].best);
+        assert_eq!(card.extra.len(), 3);
+        assert_eq!(card.more, 2);
+        assert_eq!(card.words[0].definition, "be seated");
     }
 }

@@ -1,12 +1,17 @@
 import { Theme, ThemeMode, Icons } from "theme.slint";
-import { Icon, SidebarItem } from "components.slint";
-import { BookItem } from "books.slint";
-import { HomePage, LibraryPage, PdfPage, PlaceholderPage, SettingsPage } from "pages.slint";
-import { ReaderView, ReaderState, TocItem, ReaderSwatch, ReaderColors, ThumbItem, ScrollPage, PageRect, NoteItem, DefineRow, SearchRow } from "reader.slint";
+import { Icon, KeyNav, RailTip, SidebarItem } from "components.slint";
+import { BookCover, BookItem, CoverZoom } from "books.slint";
+import { HighlightRow, HighlightsPage, HomePage, LibraryPage, PdfPage, SettingsPage } from "pages.slint";
+import { AiState, AiAnswer, AiGloss } from "ai.slint";
+import { SystemState, UpdateStep } from "system.slint";
+import { GoalCelebration, StatBar, StatsPage, StatsState } from "stats.slint";
+import { ReaderView, ReaderState, TocItem, ReaderSwatch, ReaderColors, ThumbItem, ScrollPage, PageRect, NoteItem, DefineRow, DefineWord, SearchRow } from "reader.slint";
 
-export { Theme, ThemeMode, BookItem, ReaderState, TocItem, ReaderSwatch, ReaderColors, ThumbItem, ScrollPage, PageRect, NoteItem, DefineRow, SearchRow }
+import { QuoteStudio, QuoteState, QuoteSwatch } from "quote.slint";
 
-// Pages: 0 Home · 1 Library · 2 PDFs · 3 Highlights · 4 Settings
+export { QuoteState, QuoteSwatch, SystemState, UpdateStep, HighlightRow, AiState, AiAnswer, AiGloss, StatBar, StatsState, Theme, ThemeMode, BookItem, ReaderState, TocItem, ReaderSwatch, ReaderColors, ThumbItem, ScrollPage, PageRect, NoteItem, DefineRow, SearchRow }
+
+// Pages: 0 Home · 1 Library · 2 PDFs · 3 Highlights · 4 Settings · 5 Stats
 component PageHost inherits Rectangle {
     in property <bool> active;
     opacity: active ? 1 : 0;
@@ -24,7 +29,11 @@ export component AppWindow inherits Window {
     in property <[BookItem]> library-books;
     in property <[BookItem]> pdf-books;
     in property <[BookItem]> reading-books;
+    in property <[BookItem]> more-books; // reading-books without the first
     in property <[BookItem]> recent-books;
+    in property <[BookItem]> finished-books; // this year
+    in property <[HighlightRow]> highlight-rows;
+    in property <string> highlight-summary;
     in property <int> library-count;
     in property <[string]> watched-folders;
 
@@ -43,6 +52,7 @@ export component AppWindow inherits Window {
     callback add-folder();
     callback remove-folder(string);
     callback open-book(int);
+    callback open-highlight(int, int); // book, highlight
     callback query-changed();
     callback theme-selected(ThemeMode);
     // Background work asks the UI thread to reload library data.
@@ -61,146 +71,479 @@ export component AppWindow inherits Window {
     }
 
     public function open(id: int) {
+        root.reader-held = CoverZoom.armed;
         root.open-book(id);
-        reader.grab-focus();
+        if (!root.reader-open) {
+            CoverZoom.armed = false; // it couldn't be opened
+            root.reader-held = false;
+        }
     }
 
-    changed width => { root.window-resized(); }
+    // Opening and closing a book is one movement: a sheet that starts as the
+    // cover, exactly where it lies, and grows into the open page (or back).
+    // The cover dissolves into the page on the way; the real reader takes over
+    // only when the sheet lies still and shows the same thing.
+    in property <float> slow-motion: 1; // debug builds: LIVRE_SLOW
+    property <bool> zooming;
+    property <duration> zoom-start;
+    property <float> zoom-from; // where a closing starts: 1, or less if opening was interrupted
+    property <duration> zoom-length: (CoverZoom.closing ? 420ms : 460ms) * slow-motion;
+    property <float> zoom-raw: zooming ? max(0, min(1, (animation-tick() - zoom-start) / zoom-length)) : 0;
+    // A critically damped spring: leaves gently, settles without a bump.
+    property <float> spring: (1 - (1 + 7.5 * zoom-raw) * Math.pow(2.718282, -7.5 * zoom-raw)) / 0.995299;
+    // 0 the cover in its place · 1 the open page.
+    property <float> zoom: CoverZoom.closing ? zoom-from * (1 - spring) : spring;
+    // The reader stays hidden while the sheet moves.
+    property <bool> reader-held;
+
+    function stop-zoom() {
+        root.zooming = false;
+        CoverZoom.flying = false;
+        CoverZoom.closing = false;
+    }
+    function start-zoom() {
+        root.zoom-start = animation-tick();
+        root.zooming = true;
+        CoverZoom.flying = true;
+    }
+    Timer {
+        interval: 8ms;
+        running: root.zooming;
+        triggered => {
+            if (root.zoom-raw >= 1) {
+                if (CoverZoom.closing) {
+                    root.stop-zoom();
+                } else {
+                    root.reader-held = false;
+                    if (reader.opacity >= 1) {
+                        root.stop-zoom();
+                    }
+                }
+            }
+        }
+    }
+
+    // The library page is refreshed as the book closes. The reader stays put
+    // until it's rebuilt; then its covers can tell where to land.
+    property <bool> landing-soon;
+    Timer {
+        interval: 30ms;
+        running: root.landing-soon;
+        triggered => {
+            root.zoom-from = root.reader-held ? root.zoom : 1;
+            root.landing-soon = false;
+            root.reader-held = false;
+            if (CoverZoom.book.id > 0) {
+                CoverZoom.closing = true;
+                root.start-zoom();
+            }
+            // Only now do the lists know where the book has moved to.
+            if (KeyNav.opened-by-key) {
+                KeyNav.opened-by-key = false;
+                root.focus-books();
+            }
+        }
+    }
+
+    // Change page. Focus must not stay behind on the page that disappears.
+    function go(page: int, keep-focus: bool) {
+        root.page = page;
+        if (!keep-focus) {
+            shell.focus();
+        }
+    }
+
+    function focus-books() {
+        if (root.page == 0) {
+            home.focus-books();
+        } else if (root.page == 1) {
+            library.focus-books();
+        } else if (root.page == 2) {
+            pdfs.focus-books();
+        } else if (root.page == 5) {
+            stats.focus-books();
+        }
+    }
+
+    // By place in the sidebar: Stats sits above Settings.
+    function focus-sidebar(item: int) {
+        if (item == 0) {
+            side0.grab-focus();
+        } else if (item == 1) {
+            side1.grab-focus();
+        } else if (item == 2) {
+            side2.grab-focus();
+        } else if (item == 3) {
+            side3.grab-focus();
+        } else if (item == 4) {
+            side5.grab-focus();
+        } else if (item == 5) {
+            side4.grab-focus();
+        }
+    }
+
+    property <int> focus-reset: KeyNav.reset-tick;
+    changed focus-reset => { shell.focus(); }
+
+    changed reader-open => {
+        if (root.reader-open) {
+            ReaderState.window-width = root.width;
+            reader.grab-focus();
+            root.landing-soon = false;
+            root.stop-zoom();
+            if (CoverZoom.armed) {
+                root.start-zoom();
+                CoverZoom.armed = false;
+            }
+        } else {
+            CoverZoom.window-height = root.height;
+            CoverZoom.found = false;
+            root.landing-soon = true;
+            shell.focus();
+        }
+    }
+
+    forward-focus: shell;
+
+    property <bool> compact: Theme.compact;
+    changed compact => {
+        RailTip.shown = false;
+        // A focused control may be on its way out.
+        if (!root.reader-open) {
+            shell.focus();
+        }
+    }
+    init => { Theme.window-width = root.width; }
+    changed width => {
+        Theme.window-width = root.width;
+        ReaderState.window-width = root.width;
+        root.window-resized();
+    }
     changed height => { root.window-resized(); }
 
     title: "Livre";
     preferred-width: 1180px;
     preferred-height: 760px;
-    min-width: 860px;
+    min-width: 480px;
     min-height: 560px;
     background: Theme.background;
     default-font-family: Theme.ui-font;
     animate background { duration: Theme.normal; }
 
-    HorizontalLayout {
-        // Sidebar
-        Rectangle {
-            width: 230px;
-            background: Theme.surface;
-            animate background { duration: Theme.normal; }
+    // Everything behind the reader. Hidden while reading, which also keeps Tab
+    // out of it. Holds focus when no control does, and catches the shortcuts.
+    shell := FocusScope {
+        width: root.width;
+        height: root.height;
+        visible: !root.reader-open || reader.opacity < 1;
+        focus-on-tab-navigation: false;
 
-            VerticalLayout {
-                padding: 14px;
-                padding-top: 20px;
-                spacing: 2px;
-
-                Text {
-                    text: "Livre";
-                    font-family: Theme.serif;
-                    font-size: 26px;
-                    font-weight: 700;
-                    color: Theme.text;
-                    height: 52px;
-                    vertical-alignment: top;
+        key-pressed(event) => {
+            if (event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift) {
+                if (event.text == "f" || event.text == "F") {
+                    root.go(1, false);
+                    library.focus-search();
+                    return accept;
                 }
-                SidebarItem {
-                    icon: Icons.home;
-                    label: "Home";
-                    selected: root.page == 0;
-                    clicked => { root.page = 0; }
+                if (event.text == "o" || event.text == "O") {
+                    root.add-books();
+                    return accept;
                 }
-                SidebarItem {
-                    icon: Icons.library;
-                    label: "Library";
-                    selected: root.page == 1;
-                    clicked => { root.page = 1; }
-                }
-                SidebarItem {
-                    icon: Icons.document;
-                    label: "PDFs";
-                    selected: root.page == 2;
-                    clicked => { root.page = 2; }
-                }
-                SidebarItem {
-                    icon: Icons.highlight;
-                    label: "Highlights";
-                    selected: root.page == 3;
-                    clicked => { root.page = 3; }
-                }
-                Rectangle { vertical-stretch: 1; }
-                SidebarItem {
-                    icon: Icons.settings;
-                    label: "Settings";
-                    selected: root.page == 4;
-                    clicked => { root.page = 4; }
-                }
+                if (event.text == "1") { root.go(0, false); return accept; }
+                if (event.text == "2") { root.go(1, false); return accept; }
+                if (event.text == "3") { root.go(2, false); return accept; }
+                if (event.text == "4") { root.go(3, false); return accept; }
+                if (event.text == "5") { root.go(5, false); return accept; }
+                if (event.text == "6" || event.text == ",") { root.go(4, false); return accept; }
             }
+            if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) {
+                return reject;
+            }
+            if (event.text == Key.Escape) {
+                shell.focus();
+                return accept;
+            }
+            if (root.page == 4) {
+                if (event.text == Key.DownArrow) { settings.scroll-by(0.12); return accept; }
+                if (event.text == Key.UpArrow) { settings.scroll-by(-0.12); return accept; }
+                if (event.text == Key.PageDown) { settings.scroll-by(0.88); return accept; }
+                if (event.text == Key.PageUp) { settings.scroll-by(-0.88); return accept; }
+                if (event.text == Key.Home) { settings.scroll-by(-1000); return accept; }
+                if (event.text == Key.End) { settings.scroll-by(1000); return accept; }
+                return reject;
+            }
+            if (root.page == 3) {
+                if (event.text == Key.DownArrow) { highlights.scroll-by(0.12); return accept; }
+                if (event.text == Key.UpArrow) { highlights.scroll-by(-0.12); return accept; }
+                if (event.text == Key.PageDown) { highlights.scroll-by(0.88); return accept; }
+                if (event.text == Key.PageUp) { highlights.scroll-by(-0.88); return accept; }
+                if (event.text == Key.Home) { highlights.scroll-by(-1000); return accept; }
+                if (event.text == Key.End) { highlights.scroll-by(1000); return accept; }
+                return reject;
+            }
+            if (root.page == 5) {
+                if (event.text == Key.DownArrow) { stats.scroll-by(0.12); return accept; }
+                if (event.text == Key.UpArrow) { stats.scroll-by(-0.12); return accept; }
+                if (event.text == Key.PageDown) { stats.scroll-by(0.88); return accept; }
+                if (event.text == Key.PageUp) { stats.scroll-by(-0.88); return accept; }
+                if (event.text == Key.Home) { stats.scroll-by(-1000); return accept; }
+                if (event.text == Key.End) { stats.scroll-by(1000); return accept; }
+                return reject;
+            }
+            // Any arrow steps into the page's books.
+            if (event.text == Key.DownArrow || event.text == Key.RightArrow
+                || event.text == Key.UpArrow || event.text == Key.LeftArrow) {
+                root.focus-books();
+                return accept;
+            }
+            reject
         }
 
-        Rectangle {
-            width: 1px;
-            background: Theme.separator;
-        }
+        HorizontalLayout {
+            // Sidebar
+            Rectangle {
+                width: Theme.compact ? 64px : 230px;
+                background: Theme.surface;
+                animate background { duration: Theme.normal; }
 
-        // Content
-        Rectangle {
-            horizontal-stretch: 1;
+                VerticalLayout {
+                    padding: 14px;
+                    padding-top: 20px;
+                    spacing: 2px;
 
-            PageHost {
-                active: root.page == 0;
-                HomePage {
-                    greeting: root.greeting;
-                    reading-books: root.reading-books;
-                    recent-books: root.recent-books;
-                    browse-library => { root.page = 1; }
-                    open(id) => { root.open(id); }
+                    Text {
+                        text: Theme.compact ? "L" : "Livre";
+                        horizontal-alignment: Theme.compact ? center : left;
+                        font-family: Theme.serif;
+                        font-size: 26px;
+                        font-weight: 700;
+                        color: Theme.text;
+                        height: 52px;
+                        vertical-alignment: top;
+                    }
+                    side0 := SidebarItem {
+                        icon: Icons.home;
+                        label: "Home";
+                        selected: root.page == 0;
+                        clicked => { root.go(0, self.focused); }
+                        step(d) => { root.focus-sidebar(0 + d); }
+                    }
+                    side1 := SidebarItem {
+                        icon: Icons.library;
+                        label: "Library";
+                        selected: root.page == 1;
+                        clicked => { root.go(1, self.focused); }
+                        step(d) => { root.focus-sidebar(1 + d); }
+                    }
+                    side2 := SidebarItem {
+                        icon: Icons.document;
+                        label: "PDFs";
+                        selected: root.page == 2;
+                        clicked => { root.go(2, self.focused); }
+                        step(d) => { root.focus-sidebar(2 + d); }
+                    }
+                    side3 := SidebarItem {
+                        icon: Icons.highlight;
+                        label: "Highlights";
+                        selected: root.page == 3;
+                        clicked => { root.go(3, self.focused); }
+                        step(d) => { root.focus-sidebar(3 + d); }
+                    }
+                    side5 := SidebarItem {
+                        icon: Icons.stats;
+                        label: "Stats";
+                        selected: root.page == 5;
+                        clicked => { root.go(5, self.focused); }
+                        step(d) => { root.focus-sidebar(4 + d); }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    side4 := SidebarItem {
+                        icon: Icons.settings;
+                        label: "Settings";
+                        selected: root.page == 4;
+                        clicked => { root.go(4, self.focused); }
+                        step(d) => { root.focus-sidebar(5 + d); }
+                    }
                 }
             }
-            PageHost {
-                active: root.page == 1;
-                LibraryPage {
-                    books: root.library-books;
-                    library-count: root.library-count;
-                    search <=> root.search;
-                    sort <=> root.sort;
-                    filter <=> root.filter;
-                    add-books => { root.add-books(); }
-                    open(id) => { root.open(id); }
-                    query-changed => { root.query-changed(); }
-                }
+
+            Rectangle {
+                width: 1px;
+                background: Theme.separator;
             }
-            PageHost {
-                active: root.page == 2;
-                PdfPage {
-                    books: root.pdf-books;
-                    add-books => { root.add-books(); }
-                    open(id) => { root.open(id); }
+
+            // Content
+            Rectangle {
+                horizontal-stretch: 1;
+
+                PageHost {
+                    active: root.page == 0;
+                    home := HomePage {
+                        active: root.page == 0;
+                        greeting: root.greeting;
+                        reading-books: root.reading-books;
+                        more-books: root.more-books;
+                        recent-books: root.recent-books;
+                        browse-library => { root.go(1, false); }
+                        show-stats => { root.go(5, false); }
+                        open(id) => { root.open(id); }
+                    }
                 }
-            }
-            PageHost {
-                active: root.page == 3;
-                PlaceholderPage {
-                    title: "Highlights";
-                    icon: Icons.highlight;
-                    empty-title: "No highlights yet";
-                    empty-message: "Select text while reading to highlight it or add a note.";
+                PageHost {
+                    active: root.page == 1;
+                    library := LibraryPage {
+                        active: root.page == 1;
+                        books: root.library-books;
+                        library-count: root.library-count;
+                        search <=> root.search;
+                        sort <=> root.sort;
+                        filter <=> root.filter;
+                        add-books => { root.add-books(); }
+                        open(id) => { root.open(id); }
+                        query-changed => { root.query-changed(); }
+                    }
                 }
-            }
-            PageHost {
-                active: root.page == 4;
-                SettingsPage {
-                    watched-folders: root.watched-folders;
-                    theme-selected(mode) => { root.theme-selected(mode); }
-                    add-folder => { root.add-folder(); }
-                    remove-folder(path) => { root.remove-folder(path); }
+                PageHost {
+                    active: root.page == 2;
+                    pdfs := PdfPage {
+                        active: root.page == 2;
+                        books: root.pdf-books;
+                        add-books => { root.add-books(); }
+                        open(id) => { root.open(id); }
+                    }
+                }
+                PageHost {
+                    active: root.page == 3;
+                    highlights := HighlightsPage {
+                        active: root.page == 3;
+                        rows: root.highlight-rows;
+                        summary: root.highlight-summary;
+                        colors: ReaderState.highlight-colors;
+                        open(book, id) => {
+                            CoverZoom.book = { }; // no cover here to zoom from or to
+                            root.open-highlight(book, id);
+                        }
+                    }
+                }
+                PageHost {
+                    active: root.page == 5;
+                    stats := StatsPage {
+                        active: root.page == 5;
+                        finished-books: root.finished-books;
+                        open(id) => { root.open(id); }
+                    }
+                }
+                PageHost {
+                    active: root.page == 4;
+                    settings := SettingsPage {
+                        active: root.page == 4;
+                        watched-folders: root.watched-folders;
+                        theme-selected(mode) => { root.theme-selected(mode); }
+                        add-folder => { root.add-folder(); }
+                        remove-folder(path) => { root.remove-folder(path); }
+                    }
                 }
             }
         }
     }
 
-    // The reader fades up over everything.
+    // The icon rail's labels.
+    Rectangle {
+        x: 60px + (RailTip.shown ? 4px : 0px);
+        y: RailTip.y - self.height / 2;
+        width: rail-tip.preferred-width + 20px;
+        height: 28px;
+        border-radius: 7px;
+        background: Theme.dark ? #48484a : #2c2c2e;
+        drop-shadow-blur: 10px;
+        drop-shadow-offset-y: 2px;
+        drop-shadow-color: #00000040;
+        opacity: RailTip.shown && Theme.compact && !root.reader-open ? 1 : 0;
+        visible: self.opacity > 0;
+        animate opacity, x { duration: 140ms; easing: ease-out; }
+        rail-tip := Text {
+            text: RailTip.text;
+            font-size: 12px;
+            color: #ffffff;
+        }
+    }
+
+    if root.zooming && (!CoverZoom.closing || CoverZoom.found): Rectangle {
+        width: root.width;
+        height: root.height;
+        // The library steps back.
+        Rectangle {
+            background: #000000;
+            opacity: 0.28 * root.zoom;
+        }
+        // No shadow or rounded clipping: both would be redrawn from scratch at
+        // every size, which costs the frames this needs.
+        sheet := Rectangle {
+            // Keeps the cover's shape at first and widens into the page later,
+            // so the cover isn't cropped while it can be seen.
+            property <length> cover-shaped: self.height * CoverZoom.width / CoverZoom.height;
+            property <length> centre: CoverZoom.x + CoverZoom.width / 2;
+            x: centre + (root.width / 2 - centre) * root.zoom - self.width / 2;
+            y: CoverZoom.y * (1 - root.zoom);
+            width: cover-shaped + (root.width - cover-shaped) * root.zoom * root.zoom;
+            height: CoverZoom.height + (root.height - CoverZoom.height) * root.zoom;
+            clip: true;
+            // No paper while the cover is still solid: it would peek out at
+            // the cover's rounded corners.
+            background: root.zoom < 0.08 ? transparent : ReaderState.colors.page;
+
+            // The page itself, scaled so that it fills the sheet. The cover is
+            // almost gone before its text shows: never one text over another.
+            if !ReaderState.loading && !ReaderState.scroll-mode: Image {
+                property <float> scale: max(sheet.width / root.width, sheet.height / root.height);
+                source: ReaderState.page-cur;
+                image-fit: fill;
+                width: ReaderState.page-width * self.scale;
+                height: ReaderState.page-height * self.scale;
+                opacity: max(0, min(1, (root.zoom - 0.32) / 0.3));
+            }
+            if root.zoom < 0.42: BookCover {
+                property <float> scale: max(sheet.width / CoverZoom.width, sheet.height / CoverZoom.height);
+                book: CoverZoom.book;
+                flat: true;
+                width: CoverZoom.width * self.scale;
+                height: CoverZoom.height * self.scale;
+                title-size: self.width / 9.5;
+                opacity: 1 - max(0, (root.zoom - 0.08) / 0.34);
+            }
+        }
+    }
+
     reader := ReaderView {
         width: root.width;
         height: root.height;
-        opacity: root.reader-open ? 1 : 0;
-        y: root.reader-open ? 0px : 24px;
-        visible: self.opacity > 0;
-        animate opacity, y { duration: Theme.normal; easing: ease-out; }
+        opacity: (root.reader-open || root.landing-soon) && !root.reader-held ? 1 : 0;
+        // Visible from the start: Slint takes the keyboard from hidden items.
+        // Gone at once when the closing sheet, which looks the same, is there.
+        visible: root.reader-open || root.landing-soon
+            || (self.opacity > 0 && !(CoverZoom.closing && CoverZoom.found));
+        animate opacity { duration: Theme.normal; easing: ease-out; }
+    }
+
+    // Made when it's needed: it's a lot of controls.
+    property <float> quote-fade: QuoteState.open ? 1 : 0;
+    animate quote-fade { duration: Theme.normal; easing: ease-out; }
+    if QuoteState.open || root.quote-fade > 0: QuoteStudio {
+        fade: root.quote-fade;
+        width: root.width;
+        height: root.height;
+        // The keyboard goes back to what was under it.
+        closed => {
+            if (root.reader-open) {
+                reader.grab-focus();
+            } else {
+                shell.focus();
+            }
+        }
+    }
+
+    GoalCelebration {
+        x: (root.width - self.width) / 2;
     }
 
     // Drag-and-drop target.
@@ -249,11 +592,12 @@ export component AppWindow inherits Window {
 
     // Toast
     Rectangle {
-        property <length> w: toast-text.preferred-width + 40px;
+        // One line if it fits, else wrapped.
+        property <length> w: min(toast-size.preferred-width + 40px, root.width - 32px, 560px);
         x: (root.width - self.w) / 2;
-        y: root.height - 64px + (root.toast-visible ? 0px : 16px);
+        y: root.height - 24px - self.height + (root.toast-visible ? 0px : 16px);
         width: self.w;
-        height: 40px;
+        height: max(40px, toast-text.preferred-height + 22px);
         border-radius: 20px;
         background: Theme.dark ? #3a3a3c : #1d1d1f;
         drop-shadow-blur: 16px;
@@ -262,10 +606,18 @@ export component AppWindow inherits Window {
         opacity: root.toast-visible ? 1 : 0;
         visible: self.opacity > 0;
         animate opacity, y { duration: Theme.normal; easing: ease-out; }
+        toast-size := Text {
+            text: root.toast;
+            font-size: 13px;
+            visible: false;
+        }
         toast-text := Text {
+            width: parent.w - 38px;
             text: root.toast;
             font-size: 13px;
             color: #ffffff;
+            wrap: word-wrap;
+            horizontal-alignment: center;
         }
     }
 }

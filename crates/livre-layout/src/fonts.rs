@@ -63,6 +63,13 @@ fn blobs() -> &'static [Blob<u8>] {
     })
 }
 
+/// A font context with the bundled fonts, for laying out text outside a book.
+pub fn context() -> FontContext {
+    let mut fcx = FontContext::new();
+    register(&mut fcx);
+    fcx
+}
+
 /// Add the bundled fonts to `fcx`.
 pub(crate) fn register(fcx: &mut FontContext) {
     for blob in blobs() {

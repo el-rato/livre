@@ -234,8 +234,8 @@ Performance targets: first page drawn in < 150 ms after opening; a chapter pagin
 Principle: **offline first, AI is extra.** Everything in §8 works without internet. AI appears as a ✨ section in the popover when online and enabled.
 
 ### 9.1 Provider
-- `AiProvider` trait; v1 implementation: **Claude API** (user's own API key, stored in the OS keychain: Windows Credential Manager or Linux Secret Service).
-- Model routing: fast, cheap model (`claude-haiku-5-5`) for word meaning and explanations; a stronger model (`claude-sonnet-5-5`) for chapter recaps.
+- `AiProvider` trait with two implementations, chosen in Settings: **Claude API** and **Gemini API** (the user's own key for each, stored in the OS keychain: Windows Credential Manager or Linux Secret Service).
+- Model routing: fast, cheap model (`claude-haiku-5-5`) for word meaning and explanations; a stronger model (`claude-sonnet-5-5`) for chapter recaps. Gemini: `gemini-3.5-flash-lite` and `gemini-3.8-flash`.
 - Streaming responses (SSE) so text appears as it is generated.
 - Responses are cached in SQLite, keyed by (book, locator, feature) to save cost.
 - Settings: on/off per feature, a monthly usage counter, "Never send book text" master switch.
