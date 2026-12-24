@@ -40,13 +40,17 @@ impl Shape {
         }
     }
 
+    /// Stories are seen whole on a phone, so they need larger type.
+    fn type_scale(self) -> f32 {
+        if self == Shape::Story { 1.22 } else { 1.0 }
+    }
+
     /// Space kept free above and below the text. Apps draw their own buttons
     /// over the top and bottom of a story.
     fn margin_y(self) -> f32 {
         match self {
             Shape::Story => 270.0,
-            Shape::Portrait => 120.0,
-            Shape::Square => 100.0,
+            Shape::Portrait | Shape::Square => MARGIN_X,
         }
     }
 }
@@ -58,14 +62,32 @@ pub struct Background {
     pub from: [u8; 3],
     pub to: [u8; 3],
     pub ink: [u8; 3],
-    /// The quotation mark and the rule.
+    /// The quotation mark.
     pub accent: [u8; 3],
+    /// A third colour: the three melt into each other. Without it the
+    /// background is flat, like coloured paper.
+    pub glow: Option<[u8; 3]>,
 }
 
-const fn background(
+const CREAM: [u8; 3] = [246, 238, 224];
+const WHITE: [u8; 3] = [255, 255, 255];
+
+/// Coloured paper.
+const fn flat(name: &'static str, paper: [u8; 3], ink: [u8; 3], accent: [u8; 3]) -> Background {
+    Background {
+        name,
+        from: paper,
+        to: paper,
+        ink,
+        accent,
+        glow: None,
+    }
+}
+
+/// Three colours running into each other.
+const fn blend(
     name: &'static str,
-    from: [u8; 3],
-    to: [u8; 3],
+    [from, to, glow]: [[u8; 3]; 3],
     ink: [u8; 3],
     accent: [u8; 3],
 ) -> Background {
@@ -75,84 +97,49 @@ const fn background(
         to,
         ink,
         accent,
+        glow: Some(glow),
     }
 }
 
-const WHITE: [u8; 3] = [255, 255, 255];
-
 pub const BACKGROUNDS: [Background; 11] = [
-    background(
-        "Paper",
-        [251, 246, 234],
-        [240, 230, 208],
-        [59, 47, 32],
-        [201, 110, 36],
-    ),
-    background(
-        "Snow",
-        [255, 255, 255],
-        [240, 241, 245],
-        [29, 29, 31],
-        [240, 127, 29],
-    ),
-    background(
-        "Ink",
-        [38, 38, 42],
-        [14, 14, 16],
-        [242, 242, 247],
-        [255, 159, 67],
-    ),
-    background(
+    flat("Paper", [240, 230, 211], [30, 24, 18], [184, 62, 30]),
+    flat("Snow", [250, 250, 248], [17, 17, 17], [17, 17, 17]),
+    flat("Ink", [18, 18, 19], [244, 238, 228], [226, 172, 98]),
+    blend(
         "Sunrise",
-        [255, 214, 165],
-        [250, 150, 122],
-        [74, 30, 26],
-        [150, 48, 36],
+        [[250, 146, 70], [232, 62, 78], [255, 206, 112]],
+        [44, 8, 14],
+        [44, 8, 14],
     ),
-    background(
-        "Ember",
-        [196, 78, 40],
-        [108, 26, 38],
-        WHITE,
-        [255, 205, 140],
-    ),
-    background(
+    flat("Ember", [176, 58, 30], CREAM, [255, 196, 128]),
+    blend(
         "Rose",
-        [250, 222, 226],
-        [234, 178, 192],
-        [84, 26, 48],
-        [176, 56, 94],
+        [[244, 142, 160], [214, 60, 110], [255, 200, 172]],
+        [54, 4, 28],
+        [54, 4, 28],
     ),
-    background("Plum", [96, 58, 112], [42, 24, 62], WHITE, [240, 190, 220]),
-    background(
-        "Midnight",
-        [36, 52, 96],
-        [12, 18, 42],
+    blend(
+        "Plum",
+        [[74, 26, 110], [196, 62, 128], [28, 14, 66]],
         WHITE,
-        [150, 184, 255],
+        [255, 190, 214],
     ),
-    background(
+    flat("Midnight", [18, 30, 66], CREAM, [232, 184, 104]),
+    blend(
         "Ocean",
-        [22, 104, 128],
-        [10, 48, 76],
+        [[8, 74, 122], [22, 158, 164], [6, 28, 72]],
         WHITE,
-        [150, 226, 226],
+        [164, 240, 228],
     ),
-    background("Forest", [44, 92, 76], [16, 44, 40], WHITE, [196, 222, 150]),
-    background(
-        "Sage",
-        [226, 234, 218],
-        [190, 206, 182],
-        [36, 52, 40],
-        [78, 118, 84],
-    ),
+    flat("Forest", [22, 58, 42], CREAM, [226, 184, 96]),
+    flat("Sage", [136, 160, 116], [16, 30, 18], [16, 30, 18]),
 ];
 
 /// On a cover: white, whatever its colours are (it's darkened).
-const ON_COVER: Background = background("Cover", [0; 3], [0; 3], WHITE, [255, 255, 255]);
+const ON_COVER: Background = flat("Cover", [0; 3], WHITE, WHITE);
 
 /// Type sizes the reader can choose from; a long quote is set smaller to fit.
-pub const SIZES: [f32; 7] = [38.0, 46.0, 55.0, 66.0, 79.0, 95.0, 114.0];
+pub const SIZES: [f32; 7] = [48.0, 58.0, 70.0, 84.0, 100.0, 118.0, 140.0];
 /// Below this nobody can read it on a phone: the text is cut instead.
 const SMALLEST: f32 = 26.0;
 
@@ -168,6 +155,13 @@ pub struct QuoteStyle {
     pub centered: bool,
     /// The large opening quotation mark.
     pub mark: bool,
+}
+
+impl QuoteStyle {
+    /// The chosen type size, for this shape.
+    fn type_size(&self) -> f32 {
+        SIZES[self.size.min(SIZES.len() - 1)] * self.shape.type_scale()
+    }
 }
 
 /// What the image says. Empty author or title: left out.
@@ -193,6 +187,8 @@ struct Type<'a> {
     weight: f32,
     italic: bool,
     line_height: f32,
+    /// Extra space between letters, in ems.
+    tracking: f32,
 }
 
 /// Draws quote images. Keep one: it caches fonts and glyphs.
@@ -229,6 +225,7 @@ impl QuoteRenderer {
         b.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
             kind.line_height,
         )));
+        b.push_default(StyleProperty::LetterSpacing(kind.tracking * kind.size));
         b.push_default(StyleProperty::Brush(BRUSH_TEXT));
         if kind.italic {
             b.push_default(StyleProperty::FontStyle(FontStyle::Italic));
@@ -244,7 +241,9 @@ impl QuoteRenderer {
                 size,
                 weight: 400.0,
                 italic: style.italic,
-                line_height: 1.38,
+                line_height: 1.22,
+                // Large type looks loose at its natural spacing.
+                tracking: -0.012,
             },
         )
     }
@@ -263,7 +262,7 @@ impl QuoteRenderer {
     /// The text and size to use: the chosen size, or the largest that fits,
     /// or the beginning of the text at the smallest.
     fn fit(&mut self, text: &str, style: &QuoteStyle, space: (f32, f32)) -> (String, f32, bool) {
-        let wanted = SIZES[style.size.min(SIZES.len() - 1)];
+        let wanted = style.type_size();
         if self.fits(text, style, wanted, space) {
             return (text.to_string(), wanted, false);
         }
@@ -314,16 +313,15 @@ impl QuoteRenderer {
         let scale = height as f32 / full_h as f32;
         let width = ((full_w as f32 * scale).round() as u32).max(1);
 
-        let cover = cover.filter(|_| style.background.is_none());
-        let (colors, mut canvas) = match cover {
+        let (colors, mut canvas) = match cover.filter(|_| style.background.is_none()) {
             Some(cover) => (ON_COVER, blurred(cover, width, height)),
             None => {
                 let b = BACKGROUNDS[style.background.unwrap_or(0).min(BACKGROUNDS.len() - 1)];
-                (b, gradient(&b, width, height))
+                (b, backdrop(&b, width, height))
             }
         };
 
-        let margin_x = 120.0;
+        let margin_x = MARGIN_X;
         let column = WIDTH - 2.0 * margin_x;
         let align = if style.centered {
             Alignment::Center
@@ -331,39 +329,36 @@ impl QuoteRenderer {
             Alignment::Start
         };
 
-        // Who said it, under a short rule.
-        // Stories are seen whole on a phone, so they need larger type.
-        let larger = if style.shape == Shape::Story {
-            1.18
-        } else {
-            1.0
-        };
+        // Who said it: small, under a hairline at the bottom edge.
+        let larger = style.shape.type_scale();
         let mut credits = Vec::new();
-        for (text, size, weight, alpha) in [
-            (quote.author.trim(), 34.0, 600.0, 255u8),
-            (quote.title.trim(), 30.0, 400.0, 190),
+        for (text, size, weight, italic, tracking) in [
+            (quote.author.trim().to_uppercase(), 25.0, 600.0, false, 0.14),
+            (quote.title.trim().to_string(), 31.0, 400.0, true, 0.0),
         ] {
             if text.is_empty() {
                 continue;
             }
             let mut layout = self.lay_out(
-                &shortened(text, 90),
+                &shortened(&text, 90),
                 &Type {
                     family: &style.family,
                     size: size * larger,
                     weight,
-                    italic: false,
-                    line_height: 1.35,
+                    italic,
+                    line_height: 1.3,
+                    tracking,
                 },
             );
             layout.set_alignment(align, AlignmentOptions::default());
             layout.break_all_lines(Some(column));
-            credits.push((layout, alpha));
+            credits.push(layout);
         }
+        let names_height = credits.iter().map(|l| l.height() + CREDIT_GAP).sum::<f32>();
         let credits_height = if credits.is_empty() {
             0.0
         } else {
-            RULE_ABOVE + RULE_BELOW + credits.iter().map(|(l, _)| l.height() + 6.0).sum::<f32>()
+            QUOTE_BELOW + RULE_BELOW + names_height
         };
         let mark_height = if style.mark { MARK_HEIGHT } else { 0.0 };
 
@@ -377,7 +372,7 @@ impl QuoteRenderer {
         } else {
             self.fit(text, style, space)
         };
-        let full = size < SIZES[style.size.min(SIZES.len() - 1)];
+        let full = !text.is_empty() && size < style.type_size();
         let mut body = self.quote_at(&text, style, size);
         body.set_alignment(align, AlignmentOptions::default());
         body.break_all_lines(Some(column));
@@ -400,49 +395,36 @@ impl QuoteRenderer {
             margin_x
         };
 
-        let total = mark_height + body.height() + credits_height;
-        let mut y = (full_h as f32 - total) / 2.0;
+        let (top, bottom) = (
+            style.shape.margin_y(),
+            full_h as f32 - style.shape.margin_y(),
+        );
 
         if style.mark {
-            self.draw_mark(&mut canvas, style, colors.accent, (margin_x, y), scale);
-            y += mark_height;
+            self.draw_mark(&mut canvas, style, colors.accent, (margin_x, top), scale);
         }
-        let rgba = |c: [u8; 3], a: u8| [c[0], c[1], c[2], a];
-        self.draw(
-            &mut canvas,
-            &body,
-            (body_x, y),
-            scale,
-            rgba(colors.ink, 255),
-        );
-        y += body.height();
+        let ink = |alpha: u8| [colors.ink[0], colors.ink[1], colors.ink[2], alpha];
+        // In the middle of the image, unless the mark or the credit is in the way.
+        let y = ((full_h as f32 - body.height()) / 2.0)
+            .min(bottom - credits_height - body.height())
+            .max(top + mark_height);
+        self.draw(&mut canvas, &body, (body_x, y), scale, ink(255));
+
         if !credits.is_empty() {
-            y += RULE_ABOVE;
-            let rule = 72.0;
-            let x = if style.centered {
-                (WIDTH - rule) / 2.0
-            } else {
-                margin_x
-            };
+            let mut y = bottom - names_height;
             canvas.fill_rect(
-                (x * scale).round(),
-                (y * scale).round(),
-                (rule * scale).round(),
-                (4.0 * scale).round().max(1.0),
-                rgba(colors.accent, 255),
+                (margin_x * scale).round(),
+                ((y - RULE_BELOW) * scale).round(),
+                (column * scale).round(),
+                (2.0 * scale).round().max(1.0),
+                ink(120),
             );
-            y += RULE_BELOW;
-            for (layout, alpha) in &credits {
-                self.draw(
-                    &mut canvas,
-                    layout,
-                    (margin_x, y),
-                    scale,
-                    rgba(colors.ink, *alpha),
-                );
-                y += layout.height() + 6.0;
+            for layout in &credits {
+                self.draw(&mut canvas, layout, (margin_x, y), scale, ink(255));
+                y += layout.height() + CREDIT_GAP;
             }
         }
+        grain(&mut canvas);
         QuoteImage {
             page: canvas.finish(),
             cut,
@@ -467,6 +449,7 @@ impl QuoteRenderer {
                 weight: 700.0,
                 italic: false,
                 line_height: 1.0,
+                tracking: 0.0,
             },
         );
         mark.break_all_lines(None);
@@ -502,8 +485,11 @@ impl QuoteRenderer {
     }
 }
 
-const RULE_ABOVE: f32 = 56.0;
-const RULE_BELOW: f32 = 36.0;
+const MARGIN_X: f32 = 96.0;
+/// Between the quote and the hairline, the hairline and the names.
+const QUOTE_BELOW: f32 = 64.0;
+const RULE_BELOW: f32 = 34.0;
+const CREDIT_GAP: f32 = 8.0;
 /// The quotation mark and the space under it.
 const MARK_HEIGHT: f32 = 146.0;
 
@@ -516,31 +502,48 @@ fn shortened(text: &str, max: usize) -> Cow<'_, str> {
     Cow::Owned(format!("{kept}…"))
 }
 
-/// A soft diagonal gradient, dithered so it doesn't show bands.
-fn gradient(b: &Background, width: u32, height: u32) -> Canvas {
-    const BAYER: [[f32; 4]; 4] = [
-        [0.0, 8.0, 2.0, 10.0],
-        [12.0, 4.0, 14.0, 6.0],
-        [3.0, 11.0, 1.0, 9.0],
-        [15.0, 7.0, 13.0, 5.0],
-    ];
-    let mut canvas = Canvas::new(width, height, [0; 4]);
+/// Flat colour, or three colours melting into each other.
+fn backdrop(b: &Background, width: u32, height: u32) -> Canvas {
+    let mut canvas = Canvas::new(width, height, [b.from[0], b.from[1], b.from[2], 255]);
+    let Some(glow) = b.glow else {
+        return canvas;
+    };
+    // Centre and reach of each colour, over the first one.
+    let spots = [(b.to, 0.95, 0.9, 0.62), (glow, 0.1, 0.05, 0.5)];
     for (i, px) in canvas.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let (x, y) = (i as u32 % width, i as u32 / width);
-        let t = 0.3 * x as f32 / width as f32 + 0.7 * y as f32 / height as f32;
-        let noise = (BAYER[y as usize % 4][x as usize % 4] + 0.5) / 16.0;
-        // Light falling on the upper left.
-        let (dx, dy) = (
-            x as f32 / width as f32 - 0.2,
-            (y as f32 / height as f32 - 0.12) * height as f32 / width as f32,
-        );
-        let light = 22.0 * (1.0 - (dx * dx + dy * dy).sqrt() / 1.1).max(0.0).powi(2);
-        for c in 0..3 {
-            let v = f32::from(b.from[c]) + (f32::from(b.to[c]) - f32::from(b.from[c])) * t + light;
-            px[c] = (v + noise).floor().clamp(0.0, 255.0) as u8;
+        let x = (i as u32 % width) as f32 / width as f32;
+        let y = (i as u32 / width) as f32 / height as f32;
+        let mut c = b.from.map(f32::from);
+        for (color, cx, cy, reach) in spots {
+            let far = ((x - cx).powi(2) + (y - cy).powi(2)) / (reach * reach);
+            let part = (-far * 1.6).exp();
+            for k in 0..3 {
+                c[k] += (f32::from(color[k]) - c[k]) * part;
+            }
+        }
+        for k in 0..3 {
+            px[k] = c[k].round() as u8;
         }
     }
     canvas
+}
+
+/// Fine film grain, the same every time. It also hides bands in the colours.
+fn grain(canvas: &mut Canvas) {
+    let mut state = 0x9E37_79B9_u32;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        (state >> 24) as i32
+    };
+    for px in canvas.rgba.as_chunks_mut::<4>().0 {
+        // Two throws: mostly small steps, up to 7 of 255 either way.
+        let step = (next() + next() - 255) / 34;
+        for c in &mut px[..3] {
+            *c = (i32::from(*c) + step).clamp(0, 255) as u8;
+        }
+    }
 }
 
 /// The cover, filling the image, out of focus and dark enough for white text.
@@ -560,6 +563,7 @@ fn blurred(cover: &image::RgbaImage, width: u32, height: u32) -> Canvas {
     let small = imageops::resize(&part, 54, small_h, imageops::FilterType::Triangle);
     let soft = imageops::blur(&small, 2.6);
     let large = imageops::resize(&soft, width, height, imageops::FilterType::CatmullRom);
+    let vivid = crate::main_colour(cover.as_raw()).unwrap_or_default();
     let mut canvas = Canvas::new(width, height, [0; 4]);
     for (px, from) in canvas
         .rgba
@@ -574,7 +578,9 @@ fn blurred(cover: &image::RgbaImage, width: u32, height: u32) -> Canvas {
                 / 255.0;
         let keep = 0.72 - 0.38 * luma;
         for c in 0..3 {
-            px[c] = (f32::from(from[c]) * keep) as u8;
+            // Blurring averages colours to grey: bring the cover's own back.
+            let v = 0.45 * f32::from(from[c]) + 0.55 * f32::from(vivid[c]);
+            px[c] = (v * keep) as u8;
         }
     }
     canvas
@@ -608,7 +614,8 @@ mod tests {
 
     /// Rows with anything other than the plain gradient on them.
     fn inked_rows(img: &RenderedPage, b: &Background) -> (u32, u32) {
-        let plain = gradient(b, img.width, img.height);
+        let mut plain = backdrop(b, img.width, img.height);
+        grain(&mut plain);
         let row = img.width as usize * 4;
         let differs: Vec<u32> = (0..img.height)
             .filter(|y| {
@@ -694,6 +701,21 @@ mod tests {
         let mut r = QuoteRenderer::new();
         let cover = std::env::var_os("LIVRE_COVER")
             .map(|p| image::open(p).expect("cover opens").to_rgba8());
+        let real = Quote {
+            text: "Reliability means making systems work correctly, even when faults occur.".into(),
+            author: "Martin Kleppmann".into(),
+            title: "Designing Data-Intensive Applications".into(),
+        };
+        let sage = QuoteStyle {
+            background: Some(10),
+            italic: true,
+            ..style()
+        };
+        let img = r.render(&real, &sage, cover.as_ref(), 1920).page;
+        image::RgbaImage::from_raw(img.width, img.height, img.rgba)
+            .expect("the right size")
+            .save(dir.join("story.png"))
+            .expect("saves");
         for i in 0..=BACKGROUNDS.len() {
             let style = QuoteStyle {
                 shape: Shape::ALL[i % 3],

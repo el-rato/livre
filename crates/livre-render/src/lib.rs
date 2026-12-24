@@ -504,6 +504,66 @@ impl Canvas {
     }
 }
 
+/// The colour an RGBA picture is remembered by: its strongest hue, not the
+/// average, which is a dull grey or brown for most covers. Pictures with
+/// (almost) no colour give their average. `None`: no pixels.
+pub fn main_colour(rgba: &[u8]) -> Option<[u8; 3]> {
+    const HUES: usize = 12;
+    // Colour sums and weight, for each hue and for everything.
+    let mut hues = [([0.0f32; 3], 0.0f32); HUES];
+    let (mut all, mut n) = ([0.0f32; 3], 0.0f32);
+    for p in rgba.as_chunks::<4>().0.iter().step_by(17) {
+        let c = [f32::from(p[0]), f32::from(p[1]), f32::from(p[2])];
+        n += 1.0;
+        (0..3).for_each(|i| all[i] += c[i]);
+        let max = c[0].max(c[1]).max(c[2]);
+        let chroma = max - c[0].min(c[1]).min(c[2]);
+        if chroma < 40.0 {
+            continue;
+        }
+        let sixth = if max == c[0] {
+            (c[1] - c[2]) / chroma
+        } else if max == c[1] {
+            2.0 + (c[2] - c[0]) / chroma
+        } else {
+            4.0 + (c[0] - c[1]) / chroma
+        };
+        // Half a step on, so that pure red is in the middle of its hue.
+        let hue = ((sixth.rem_euclid(6.0) * 2.0 + 0.5) as usize) % HUES;
+        let weight = (chroma / 255.0).powi(2);
+        (0..3).for_each(|i| hues[hue].0[i] += c[i] * weight);
+        hues[hue].1 += weight;
+    }
+    if n == 0.0 {
+        return None;
+    }
+    let (sum, weight) = hues.into_iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
+    let (sum, weight) = if weight > 0.01 * n {
+        (sum, weight)
+    } else {
+        (all, n)
+    };
+    Some(sum.map(|v| (v / weight).round() as u8))
+}
+
+/// An RGBA picture made smaller to fill `width` × `height`, cutting off evenly
+/// what doesn't fit. Every pixel counts towards the result, unlike when the
+/// GPU shrinks it. `None`: the picture is no larger than that.
+pub fn shrink_to_fill(rgba: &[u8], w: u32, h: u32, width: u32, height: u32) -> Option<Vec<u8>> {
+    use image::imageops;
+    if width == 0 || height == 0 || width >= w || height >= h {
+        return None;
+    }
+    let full: image::ImageBuffer<image::Rgba<u8>, &[u8]> =
+        image::ImageBuffer::from_raw(w, h, rgba)?;
+    let scale = (w as f32 / width as f32).min(h as f32 / height as f32);
+    let part_w = ((width as f32 * scale).round() as u32).clamp(1, w);
+    let part_h = ((height as f32 * scale).round() as u32).clamp(1, h);
+    let part = imageops::crop_imm(&full, (w - part_w) / 2, (h - part_h) / 2, part_w, part_h);
+    let small = imageops::resize(&*part, width, height, imageops::FilterType::CatmullRom);
+    Some(small.into_raw())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -547,5 +607,16 @@ mod tests {
         assert!(dark > 500, "expected glyph ink, found {dark} dark pixels");
         // Margins stay clean.
         assert!(page.rgba[..800 * 4 * 20].chunks(4).all(|p| p[0] == 255));
+    }
+
+    #[test]
+    fn main_colour_is_the_strongest_not_the_average() {
+        // Mostly white, a red block, some black: like many covers.
+        let mut px = [255u8; 4].repeat(700);
+        px.extend([228, 23, 54, 255].repeat(200));
+        px.extend([0, 0, 0, 255].repeat(100));
+        assert_eq!(main_colour(&px), Some([228, 23, 54]));
+        assert_eq!(main_colour(&[90, 90, 90, 255].repeat(50)), Some([90; 3]));
+        assert_eq!(main_colour(&[]), None);
     }
 }

@@ -266,8 +266,11 @@ export component QuoteStudio inherits Rectangle {
                 }
 
                 Rectangle {
-                    height: parent.picture-h;
-                    width: self.height * QuoteState.aspect;
+                    // On whole screen pixels, or the preview is blurred.
+                    height: round(parent.picture-h / 1phx) * 1phx;
+                    width: round(self.height * QuoteState.aspect / 1phx) * 1phx;
+                    x: round((parent.width - self.width) / 2 / 1phx) * 1phx;
+                    y: round((parent.height - self.height) / 2 / 1phx) * 1phx;
                     animate width, height { duration: Theme.normal; easing: ease-out; }
                     drop-shadow-blur: 22px;
                     drop-shadow-offset-y: 8px;

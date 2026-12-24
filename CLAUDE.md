@@ -241,6 +241,12 @@
   binary by rename (Windows: old one → `.old`, deleted at next start) and restarts. `Settings.updates.check` (on). Asset names in
   release.yml must keep ending in `-linux-x64.tar.gz` (binary named `livre`) and `-windows-x64.exe`. Debug builds never check on their
   own; `LIVRE_UPDATE_FROM=http://127.0.0.1:<port>` (serves `/latest`) tests the whole path.
+- Release profile (2026-12-24): `livre-app` at opt-level 1, 16 codegen units, no LTO (v0.3.0 took 77 min in CI). Keep hot pixel code out of
+  `livre-app`: it belongs in `livre-render`.
+- Covers on cards are shrunk on the CPU to their exact size (`CoverArt.sized` → `livre_render::shrink_to_fill`; the GPU skips pixels), and card
+  geometry snaps to `1phx`. Card tint = `livre_render::main_colour` (strongest hue, not the average).
+- Quote images (user, 2026-12-24): editorial look — flat paper colours or three-colour blends, film grain, regular-weight large type, hairline +
+  small credit at the bottom edge. **No book cover on the card**, no heavy bold, no pale gradients. `LIVRE_QUOTES=<dir>` saves samples.
 - Main-thread stack: `raise_stack_limit` (Linux, 64 MB) + `/STACK` in build.rs (Windows): `AppWindow::init` needs >8 MB in debug builds.
 - The Linux laptop has 5.7 GB RAM and `/tmp` is RAM: no Livre binaries in `/tmp`; build with `-j 2` in a capped `systemd-run --user --scope`.
 - [ ] M2 EPUB reader (pushed, not merged) · M3 PDF · M4 Annotations · M5 Dict/Search/TTS · M6 Curl · M7 AI (built, needs a real key test) · M8 Stats (built) · M9 Ship (started) ← **next**
