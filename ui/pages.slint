@@ -1,5 +1,7 @@
+import { SystemSettings } from "system.slint";
 import { Theme, ThemeMode, Icons } from "theme.slint";
-import { EmptyState, FocusRing, GhostButton, Icon, KeyNav, PageHeader, PageScroll, PrimaryButton, RowLine, ScrollBar, SearchField, Segmented, SettingsGroup, SettingsRow, ThemeSwatch } from "components.slint";
+import { QuoteState } from "quote.slint";
+import { CardSurface, EmptyState, FocusRing, GhostButton, Icon, KeyNav, PageHeader, PageScroll, PrimaryButton, RowLine, ScrollBar, SearchField, Segmented, SettingsGroup, SettingsRow, ThemeSwatch } from "components.slint";
 import { BookGrid, BookItem, BookRow, HeroCard } from "books.slint";
 import { AiSettings } from "ai.slint";
 import { GoalChip } from "stats.slint";
@@ -29,7 +31,7 @@ export component HomePage inherits Rectangle {
         active: root.active;
 
         VerticalLayout {
-            padding: 36px;
+            padding: Theme.page-padding;
             alignment: start;
             spacing: 18px;
 
@@ -59,14 +61,19 @@ export component HomePage inherits Rectangle {
                 }
                 open(id) => { root.open(id); }
             }
-            if root.more-books.length > 0: BookRow {
-                books: root.more-books;
-                card-width: 116px;
-                page-active: root.active;
-                focus-request: root.more-request;
-                leave-up => { root.hero-request += 1; }
-                leave-down => { root.recent-request += 1; }
-                open(id) => { root.open(id); }
+            if root.more-books.length > 0: Rectangle {
+                height: shelf-more-books.height;
+                shelf-more-books := BookRow {
+                    x: 0;
+                    width: parent.width + Theme.page-padding;
+                    books: root.more-books;
+                    card-width: 116px;
+                    page-active: root.active;
+                    focus-request: root.more-request;
+                    leave-up => { root.hero-request += 1; }
+                    leave-down => { root.recent-request += 1; }
+                    open(id) => { root.open(id); }
+                }
             }
 
             if root.reading-books.length == 0: Rectangle {
@@ -93,19 +100,24 @@ export component HomePage inherits Rectangle {
                 font-weight: 700;
                 color: Theme.text;
             }
-            if root.recent-books.length > 0: BookRow {
-                books: root.recent-books;
-                card-width: 116px;
-                page-active: root.active;
-                focus-request: root.recent-request;
-                leave-up => {
-                    if (root.more-books.length > 0) {
-                        root.more-request += 1;
-                    } else {
-                        root.hero-request += 1;
+            if root.recent-books.length > 0: Rectangle {
+                height: shelf-recent-books.height;
+                shelf-recent-books := BookRow {
+                    x: 0;
+                    width: parent.width + Theme.page-padding;
+                    books: root.recent-books;
+                    card-width: 116px;
+                    page-active: root.active;
+                    focus-request: root.recent-request;
+                    leave-up => {
+                        if (root.more-books.length > 0) {
+                            root.more-request += 1;
+                        } else {
+                            root.hero-request += 1;
+                        }
                     }
+                    open(id) => { root.open(id); }
                 }
-                open(id) => { root.open(id); }
             }
         }
     }
@@ -139,11 +151,14 @@ export component LibraryPage inherits Rectangle {
     }
 
     VerticalLayout {
-        padding: 36px;
+        padding: Theme.page-padding;
+        // The grid keeps the rest for its scroll bar.
+        padding-right: Theme.page-padding - 14px;
         padding-bottom: 0px;
         spacing: 18px;
 
         PageHeader {
+            padding-right: 14px;
             title: "Library";
             subtitle: root.library-count == 0 ? "" : root.library-count == 1 ? "1 book" : root.library-count + " books";
             PrimaryButton {
@@ -153,7 +168,8 @@ export component LibraryPage inherits Rectangle {
             }
         }
 
-        if root.library-count > 0: HorizontalLayout {
+        if root.library-count > 0 && root.width >= 790px: HorizontalLayout {
+            padding-right: 14px;
             spacing: 12px;
             SearchField {
                 width: 280px;
@@ -165,14 +181,45 @@ export component LibraryPage inherits Rectangle {
             }
             Rectangle { horizontal-stretch: 1; }
             Segmented {
+                name: "Show";
                 options: ["All", "EPUB", "PDF"];
                 selected <=> root.filter;
                 changed => { root.query-changed(); }
             }
             Segmented {
+                name: "Sort by";
                 options: ["Recent", "Title", "Author"];
                 selected <=> root.sort;
                 changed => { root.query-changed(); }
+            }
+        }
+        // Narrow: search on its own row.
+        if root.library-count > 0 && root.width < 790px: VerticalLayout {
+            padding-right: 14px;
+            spacing: 10px;
+            SearchField {
+                placeholder: "Search title or author";
+                text <=> root.search;
+                edited => { root.query-changed(); }
+                focus-request: root.search-request;
+                leave => { root.results-request += 1; }
+            }
+            HorizontalLayout {
+                Segmented {
+                    name: "Show";
+                    slot: min(68px, (root.width - 2 * Theme.page-padding - 20px) / 6);
+                    options: ["All", "EPUB", "PDF"];
+                    selected <=> root.filter;
+                    changed => { root.query-changed(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Segmented {
+                    name: "Sort by";
+                    slot: min(68px, (root.width - 2 * Theme.page-padding - 20px) / 6);
+                    options: ["Recent", "Title", "Author"];
+                    selected <=> root.sort;
+                    changed => { root.query-changed(); }
+                }
             }
         }
 
@@ -227,10 +274,13 @@ export component PdfPage inherits Rectangle {
     }
 
     VerticalLayout {
-        padding: 36px;
+        padding: Theme.page-padding;
+        // The grid keeps the rest for its scroll bar.
+        padding-right: Theme.page-padding - 14px;
         padding-bottom: 0px;
         spacing: 18px;
         PageHeader {
+            padding-right: 14px;
             title: "PDFs";
             subtitle: root.books.length == 0 ? "" : root.books.length == 1 ? "1 document" : root.books.length + " documents";
         }
@@ -266,14 +316,20 @@ export struct HighlightRow {
     color: int,
 }
 
-component HighlightCard inherits Rectangle {
+component HighlightCard inherits CardSurface {
     in property <HighlightRow> item;
     in property <color> ink;
     callback clicked;
+    callback quote;
 
+    accessible-role: button;
+    accessible-label: root.item.text + (root.item.note != "" ? ". Note: " + root.item.note : "");
+    accessible-action-default => { root.clicked(); }
     height: content.preferred-height;
-    border-radius: Theme.radius;
-    background: touch.pressed ? Theme.text.with-alpha(0.09) : touch.has-hover ? Theme.text.with-alpha(0.055) : Theme.surface;
+    border-radius: 14px;
+    drop-shadow-blur: touch.has-hover ? 26px : 18px;
+    animate drop-shadow-blur { duration: Theme.normal; easing: ease-out; }
+    background: touch.pressed ? Theme.surface : Theme.card;
     animate background { duration: Theme.fast; easing: ease-out; }
 
     touch := TouchArea {
@@ -281,14 +337,15 @@ component HighlightCard inherits Rectangle {
         clicked => { root.clicked(); }
     }
     FocusRing {
-        radius: Theme.radius;
+        radius: 14px;
         gap: 2px;
         activated => { root.clicked(); }
     }
     content := HorizontalLayout {
         width: root.width;
-        padding: 16px;
-        spacing: 14px;
+        padding: 18px;
+        padding-right: 22px;
+        spacing: 16px;
         Rectangle {
             width: 4px;
             border-radius: 2px;
@@ -300,7 +357,7 @@ component HighlightCard inherits Rectangle {
             Text {
                 text: root.item.text;
                 font-family: Theme.serif;
-                font-size: 16px;
+                font-size: 17px;
                 color: Theme.text;
                 wrap: word-wrap;
             }
@@ -318,6 +375,33 @@ component HighlightCard inherits Rectangle {
             }
         }
     }
+
+    // Turn it into an image to share.
+    quote-button := Rectangle {
+        x: root.width - self.width - 8px;
+        y: root.height - self.height - 8px;
+        width: 30px;
+        height: 30px;
+        border-radius: 8px;
+        accessible-role: button;
+        accessible-label: "Make a quote image";
+        accessible-action-default => { root.quote(); }
+        background: Theme.text.with-alpha(quote-touch.has-hover ? 0.1 : 0);
+        opacity: touch.has-hover || quote-touch.has-hover || quote-ring.has-focus ? 1 : 0.35;
+        animate background, opacity { duration: Theme.fast; easing: ease-out; }
+        Icon {
+            source: Icons.quote;
+            size: 14px;
+        }
+        quote-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.quote(); }
+        }
+        quote-ring := FocusRing {
+            gap: 0px;
+            activated => { root.quote(); }
+        }
+    }
 }
 
 // Every highlight and note, by book. Clicking one opens the book there.
@@ -333,7 +417,7 @@ export component HighlightsPage inherits Rectangle {
     }
 
     if root.rows.length == 0: VerticalLayout {
-        padding: 36px;
+        padding: Theme.page-padding;
         PageHeader { title: "Highlights"; }
         EmptyState {
             vertical-stretch: 1;
@@ -347,10 +431,10 @@ export component HighlightsPage inherits Rectangle {
         active: root.active;
         visible: root.rows.length > 0;
         VerticalLayout {
-            padding: 36px;
-            padding-right: max(36px, root.width - 36px - 760px);
+            padding: Theme.page-padding;
+            padding-right: max(Theme.page-padding, root.width - Theme.page-padding - 760px);
             alignment: start;
-            spacing: 10px;
+            spacing: 14px;
             PageHeader {
                 title: "Highlights";
                 subtitle: root.summary;
@@ -379,6 +463,7 @@ export component HighlightsPage inherits Rectangle {
                     item: row;
                     ink: root.colors[row.color];
                     clicked => { root.open(row.book, row.id); }
+                    quote => { QuoteState.from-highlight(row.id); }
                 }
             }
         }
@@ -407,13 +492,16 @@ export component SettingsPage inherits Rectangle {
         root.theme-selected(mode);
     }
 
+    // Five themes fit a narrow window too.
+    property <length> tile: min(104px, (root.width - 2 * Theme.page-padding - 32px - 48px) / 5);
+
     scroll := PageScroll {
         active: root.active;
 
         VerticalLayout {
-            padding: 36px;
+            padding: Theme.page-padding;
             // A readable column, not rows as wide as the window.
-            padding-right: max(36px, root.width - 36px - 720px);
+            padding-right: max(Theme.page-padding, root.width - Theme.page-padding - 720px);
             alignment: start;
             spacing: 22px;
 
@@ -426,8 +514,9 @@ export component SettingsPage inherits Rectangle {
                     alignment: start;
                     padding-top: 16px;
                     padding-bottom: 14px;
-                    spacing: 20px;
+                    spacing: Theme.compact ? 12px : 20px;
                     ThemeSwatch {
+                        tile: root.tile;
                         label: "Auto";
                         page: @linear-gradient(90deg, #ffffff 0%, #ffffff 50%, #1c1c1e 50%, #1c1c1e 100%);
                         ink: #8e8e93;
@@ -435,6 +524,7 @@ export component SettingsPage inherits Rectangle {
                         clicked => { root.choose(ThemeMode.auto); }
                     }
                     ThemeSwatch {
+                        tile: root.tile;
                         label: "Original";
                         page: #ffffff;
                         ink: #1d1d1f;
@@ -442,6 +532,7 @@ export component SettingsPage inherits Rectangle {
                         clicked => { root.choose(ThemeMode.original); }
                     }
                     ThemeSwatch {
+                        tile: root.tile;
                         label: "Paper";
                         page: #f8f1e3;
                         ink: #3b2f20;
@@ -449,11 +540,20 @@ export component SettingsPage inherits Rectangle {
                         clicked => { root.choose(ThemeMode.paper); }
                     }
                     ThemeSwatch {
+                        tile: root.tile;
                         label: "Night";
                         page: #1c1c1e;
                         ink: #f2f2f7;
                         selected: Theme.mode == ThemeMode.night;
                         clicked => { root.choose(ThemeMode.night); }
+                    }
+                    ThemeSwatch {
+                        tile: root.tile;
+                        label: "Contrast";
+                        page: #000000;
+                        ink: #ffffff;
+                        selected: Theme.mode == ThemeMode.contrast;
+                        clicked => { root.choose(ThemeMode.contrast); }
                     }
                 }
             }
@@ -499,6 +599,7 @@ export component SettingsPage inherits Rectangle {
             }
 
             AiSettings { }
+            SystemSettings { }
         }
     }
     ScrollBar {

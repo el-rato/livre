@@ -295,7 +295,10 @@ fn highlight_rows(books: &[(Book, Vec<livre_core::Annotation>)]) -> (Vec<Highlig
             book: book.id as i32,
             id: -1,
             title: book.title.as_str().into(),
-            detail: if book.author.is_empty() {
+            // With one book, the page's own heading has the count.
+            detail: if books.len() == 1 {
+                book.author.as_str().into()
+            } else if book.author.is_empty() {
                 count(notes.len()).into()
             } else {
                 format!("{}   ·   {}", book.author, count(notes.len())).into()
@@ -348,16 +351,16 @@ fn average_colour(img: &Image) -> Option<slint::Color> {
 /// always keeps its colour.
 fn tint_for(hash: &str) -> slint::Color {
     const CLOTH: [(u8, u8, u8); 10] = [
-        (0x2d, 0x40, 0x59), // navy
-        (0x2f, 0x5d, 0x50), // forest
-        (0x7a, 0x2e, 0x3a), // burgundy
-        (0x9a, 0x6b, 0x22), // ochre
-        (0x4a, 0x5a, 0x6a), // slate
-        (0x5b, 0x3a, 0x5e), // plum
-        (0x2a, 0x6f, 0x73), // teal
-        (0x9c, 0x4a, 0x2f), // rust
-        (0x3d, 0x4f, 0x2e), // moss
-        (0x6b, 0x4a, 0x3a), // leather
+        (0x24, 0x40, 0x6e), // navy
+        (0x1d, 0x66, 0x50), // forest
+        (0x8e, 0x2c, 0x40), // burgundy
+        (0xb5, 0x74, 0x1c), // ochre
+        (0x46, 0x5d, 0x78), // slate
+        (0x66, 0x3a, 0x78), // plum
+        (0x12, 0x70, 0x7a), // teal
+        (0xb2, 0x4d, 0x2a), // rust
+        (0x50, 0x66, 0x2c), // moss
+        (0x7c, 0x4e, 0x36), // leather
     ];
     let n = u8::from_str_radix(hash.get(..2).unwrap_or("0"), 16).unwrap_or(0) as usize;
     let (r, g, b) = CLOTH[n % CLOTH.len()];

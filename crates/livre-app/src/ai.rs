@@ -9,9 +9,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 use livre_ai::{AiError, AiProvider, Feature, Prompt, PromptInput, Provider};
 use livre_core::{AiPrefs, AiVendor, AppPaths, Library, Settings};
-use slint::{ComponentHandle, Weak};
+use slint::{ComponentHandle, ModelRc, VecModel, Weak};
 
-use crate::{AiAnswer, AiState, AppWindow};
+use crate::{AiAnswer, AiGloss, AiState, AppWindow};
 
 /// Where an answer is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,7 +206,7 @@ impl AiService {
     pub fn allowed(&self, feature: Feature) -> bool {
         let a = prefs(&self.paths);
         let on = match feature {
-            Feature::Word => a.word,
+            Feature::Word | Feature::Sentence => a.word,
             Feature::Explain(_) => a.explain,
             Feature::Recap => a.recap,
         };
@@ -306,7 +306,17 @@ impl AiService {
         };
         change(&mut a);
         match slot {
-            Slot::Word => state.set_word_answer(a),
+            Slot::Word => {
+                let parts: Vec<AiGloss> = livre_ai::glosses(&a.text, !a.busy)
+                    .into_iter()
+                    .map(|g| AiGloss {
+                        term: g.term.into(),
+                        text: g.text.into(),
+                    })
+                    .collect();
+                state.set_word_parts(ModelRc::new(VecModel::from(parts)));
+                state.set_word_answer(a);
+            }
             Slot::Explain => state.set_explain_answer(a),
             Slot::Recap => state.set_recap_answer(a),
         }
@@ -465,6 +475,19 @@ fn run(rx: Receiver<Job>, live: Arc<[AtomicU64; 3]>, paths: AppPaths) {
                 if let Some(hit) = library.as_ref().and_then(|l| l.ai_cached(&key).ok()?) {
                     tracing::debug!(feature = prompt.feature.name(), "ai: cached answer");
                     post(tag, Event::Text(hit.response));
+                    post(tag, Event::Done);
+                    continue;
+                }
+                // Debug builds: `LIVRE_AI_ANSWER=<file>` answers with the file,
+                // sending nothing (to check how answers look).
+                #[cfg(debug_assertions)]
+                if let Some(text) = std::env::var_os("LIVRE_AI_ANSWER")
+                    .and_then(|file| std::fs::read_to_string(file).ok())
+                {
+                    for piece in text.split_inclusive(' ') {
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                        post(tag, Event::Text(piece.to_string()));
+                    }
                     post(tag, Event::Done);
                     continue;
                 }

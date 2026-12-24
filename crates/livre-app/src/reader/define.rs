@@ -10,11 +10,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use livre_core::AppPaths;
-use livre_dict::{Definition, Dictionary, Entry};
+use livre_dict::{Definition, Dictionary, Entry, Reading};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use super::{Reader, Shared, with_reader};
-use crate::{DefineRow, ReaderState};
+use crate::{DefineRow, DefineWord, ReaderState};
 
 /// One download/build at a time.
 static PREPARING: Mutex<()> = Mutex::new(());
@@ -110,25 +110,63 @@ fn header(e: &Entry) -> DefineRow {
     }
 }
 
-/// The card's rows, and the line above them (empty for none).
-fn rows(found: &Definition) -> (Vec<DefineRow>, String) {
-    let mut out = Vec::new();
-    match found {
+/// A word of the sentence, with its one meaning there.
+fn word(e: &Entry) -> DefineWord {
+    DefineWord {
+        word: e.lemma.clone().into(),
+        pos: e.pos.label().into(),
+        definition: e
+            .senses
+            .first()
+            .map(|s| s.definition.clone())
+            .unwrap_or_default()
+            .into(),
+    }
+}
+
+/// What the card shows.
+#[derive(Default)]
+struct Card {
+    /// The dictionary entry with the meaning that fits.
+    rows: Vec<DefineRow>,
+    /// Its other meanings, behind a button.
+    extra: Vec<DefineRow>,
+    /// How many meanings are behind the button.
+    more: usize,
+    /// The words of the sentence, or of the passage.
+    words: Vec<DefineWord>,
+    sentence: String,
+    /// A line above the rows (empty for none).
+    status: String,
+}
+
+fn card(reading: &Reading) -> Card {
+    let mut out = Card {
+        sentence: reading.sentence.clone(),
+        words: reading.others.iter().map(word).collect(),
+        ..Default::default()
+    };
+    match &reading.found {
         Definition::Term { entries, .. } if entries.is_empty() => {
-            return (out, "Not in the dictionary.".into());
+            out.status = "Not in the dictionary.".into();
         }
         Definition::Term { entries, fits } => {
             for (n, e) in entries.iter().enumerate() {
-                out.push(header(e));
+                let rows = if n == 0 {
+                    &mut out.rows
+                } else {
+                    &mut out.extra
+                };
+                rows.push(header(e));
                 for (i, s) in e.senses.iter().take(8).enumerate() {
+                    let first = n == 0 && i == 0;
+                    out.more += usize::from(!first);
                     let synonyms: Vec<_> = s.synonyms.iter().take(5).cloned().collect();
-                    out.push(DefineRow {
+                    let rows = if first { &mut out.rows } else { &mut out.extra };
+                    rows.push(DefineRow {
                         number: i as i32 + 1,
                         // Only worth saying when there was a choice.
-                        best: *fits
-                            && n == 0
-                            && i == 0
-                            && (entries.len() > 1 || e.senses.len() > 1),
+                        best: *fits && first && (entries.len() > 1 || e.senses.len() > 1),
                         definition: s.definition.clone().into(),
                         example: s
                             .examples
@@ -143,32 +181,20 @@ fn rows(found: &Definition) -> (Vec<DefineRow>, String) {
             }
         }
         Definition::Passage { parts, .. } if parts.is_empty() => {
-            return (out, "None of these words are in the dictionary.".into());
+            out.status = "None of these words are in the dictionary.".into();
         }
         Definition::Passage { parts, more } => {
-            for e in parts {
-                out.push(header(e));
-                out.push(DefineRow {
-                    definition: e.senses[0].definition.clone().into(),
-                    ..Default::default()
-                });
+            out.words = parts.iter().map(word).collect();
+            if *more {
+                out.status = format!("The first {} words:", livre_dict::MAX_PARTS);
             }
-            let status = if *more {
-                format!(
-                    "The first {} words, with a best guess at each meaning here:",
-                    livre_dict::MAX_PARTS
-                )
-            } else {
-                "Word by word, with a best guess at each meaning here:".into()
-            };
-            return (out, status);
         }
     }
-    (out, String::new())
+    out
 }
 
 /// Show a status line, or what was found, in the define card.
-fn show(token: u64, found: Result<Definition, String>) {
+fn show(token: u64, found: Result<Reading, String>) {
     let _ = slint::invoke_from_event_loop(move || {
         with_reader(|me| {
             if me.define_token != token {
@@ -178,9 +204,13 @@ fn show(token: u64, found: Result<Definition, String>) {
             let state = ui.global::<ReaderState>();
             match found {
                 Ok(found) => {
-                    let (rows, status) = rows(&found);
-                    state.set_define_status(status.into());
-                    state.set_define_rows(ModelRc::new(VecModel::from(rows)));
+                    let card = card(&found);
+                    state.set_define_status(card.status.into());
+                    state.set_define_sentence(card.sentence.into());
+                    state.set_define_more(card.more as i32);
+                    state.set_define_rows(ModelRc::new(VecModel::from(card.rows)));
+                    state.set_define_extra(ModelRc::new(VecModel::from(card.extra)));
+                    state.set_define_words(ModelRc::new(VecModel::from(card.words)));
                 }
                 Err(status) => state.set_define_status(status.into()),
             }
@@ -223,6 +253,10 @@ impl Reader {
         state.set_define_word(shown.into());
         state.set_define_passage(passage);
         state.set_define_rows(ModelRc::default());
+        state.set_define_words(ModelRc::default());
+        state.set_define_sentence("".into());
+        state.set_define_more(0);
+        state.set_define_all(false);
         state.set_define_status("Looking up…".into());
         state.set_define_open(true);
         crate::ai::with(|s| s.cancel(crate::ai::Slot::Explain));
@@ -234,7 +268,7 @@ impl Reader {
             .spawn(move || {
                 let status = |s: String| show(token, Err(s));
                 match prepare(&paths, &status) {
-                    Ok(dict) => match dict.define(&text, &around.before, &around.after) {
+                    Ok(dict) => match dict.read(&text, &around.before, &around.after) {
                         Ok(found) => show(token, Ok(found)),
                         Err(err) => status(format!("Couldn't look that up: {err}")),
                     },
@@ -247,5 +281,48 @@ impl Reader {
         if let Err(err) = spawned {
             tracing::error!(%err, "could not start the dictionary thread");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use livre_dict::{Pos, Sense};
+
+    fn entry(lemma: &str, meanings: &[&str]) -> Entry {
+        Entry {
+            lemma: lemma.into(),
+            pos: Pos::Noun,
+            senses: meanings
+                .iter()
+                .map(|m| Sense {
+                    definition: m.to_string(),
+                    examples: vec![],
+                    synonyms: vec![],
+                    proper: false,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn only_the_meaning_here_is_shown_at_first() {
+        let card = card(&Reading {
+            found: Definition::Term {
+                entries: vec![
+                    entry("bank", &["river side", "money house"]),
+                    entry("bank", &["to tilt"]),
+                ],
+                fits: true,
+            },
+            sentence: "They sat on the bank.".into(),
+            others: vec![entry("sit", &["be seated"])],
+        });
+        assert_eq!(card.rows.len(), 2); // the headword and one meaning
+        assert_eq!(card.rows[1].definition, "river side");
+        assert!(card.rows[1].best);
+        assert_eq!(card.extra.len(), 3);
+        assert_eq!(card.more, 2);
+        assert_eq!(card.words[0].definition, "be seated");
     }
 }

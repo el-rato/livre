@@ -225,9 +225,24 @@
 - Text selection (2026-12-23): `ReaderState.text-box` (from `Chapter::text_box`) says where a press selects; elsewhere it turns the page.
   Drag, double-click (word, drag on), triple-click (paragraph), shift+click; `SelectHandle`s drag either end (`SelectPhase::Grab*`). Clicks on text
   act after 260 ms (`click-wait`). Cards (Define, Explain) close with the selection: `close_cards`. One page only: it can't cross a page turn yet.
+- Define reads the sentence (2026-12-23): `Dictionary::read` → `Reading{found, sentence, others}`; the card shows the one meaning that fits, "N other
+  meanings" behind a chip, then the sentence's other words. With AI, `Feature::Word`/`Sentence` answer in lines (`term :: meaning`, `= whole sentence`),
+  parsed by `livre_ai::glosses`. Offline sense choice levels off at ~38/45 on the test sentences: WordNet relations and gloss kinship were tried and
+  didn't help. Debug builds: `LIVRE_AI_ANSWER=<file>` answers from a file, sending nothing.
+- M9 (started 2026-12-23): problem reports (`crash.rs`, panics → `<data>/crashes`, never sent), Settings → Files (`file_types.rs`: xdg-mime / Windows
+  registry + Settings page), Contrast theme (app and reader), accessible roles/labels on every control (`ReaderState.page-text` = the page for screen
+  readers), reader panels by keyboard (Ctrl+T contents: arrows + Enter; Ctrl+, text options: Tab + arrows). `keys` in `ReaderView` is the parent of
+  the whole reader; root properties/functions must stay outside it. Left: installers, animation pass, selecting text by keyboard.
+- AMD (radeonsi): icons came out half drawn when recoloured; `main.rs` sets `AMD_DEBUG=nodcc` before anything starts (0 of 5 runs broken vs 3 of 5).
 - Book open/close = one growing `sheet` in `app.slint` (cover → page, `zoom-length`, `spring`); `LIVRE_SLOW=8` plays it slowly (debug).
   Fast optimised build: `CARGO_PROFILE_DEV_OPT_LEVEL=2 CARGO_PROFILE_DEV_DEBUG=0 cargo build -p livre-app --target-dir target/fast`
   (`--release` takes >30 min on the Linux laptop).
-- [ ] M2 EPUB reader (pushed, not merged) · M3 PDF · M4 Annotations · M5 Dict/Search/TTS · M6 Curl · M7 AI (built, needs a real key test) · M8 Stats (built) · M9 Ship ← **next**
+- In-app updates (2026-12-24, 0.3.0): `update.rs` reads GitHub's `releases/latest`, checks the asset's `digest` (SHA-256), swaps the running
+  binary by rename (Windows: old one → `.old`, deleted at next start) and restarts. `Settings.updates.check` (on). Asset names in
+  release.yml must keep ending in `-linux-x64.tar.gz` (binary named `livre`) and `-windows-x64.exe`. Debug builds never check on their
+  own; `LIVRE_UPDATE_FROM=http://127.0.0.1:<port>` (serves `/latest`) tests the whole path.
+- Main-thread stack: `raise_stack_limit` (Linux, 64 MB) + `/STACK` in build.rs (Windows): `AppWindow::init` needs >8 MB in debug builds.
+- The Linux laptop has 5.7 GB RAM and `/tmp` is RAM: no Livre binaries in `/tmp`; build with `-j 2` in a capped `systemd-run --user --scope`.
+- [ ] M2 EPUB reader (pushed, not merged) · M3 PDF · M4 Annotations · M5 Dict/Search/TTS · M6 Curl · M7 AI (built, needs a real key test) · M8 Stats (built) · M9 Ship (started) ← **next**
 
 _Update the Status list and add new locked decisions here as work progresses. Keep this file short._

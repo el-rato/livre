@@ -18,6 +18,12 @@ fn main() {
         .expect("Slint compiler thread panicked");
     embed_pdfium();
 
+    // The generated main window code needs over 8 MB of stack in debug builds;
+    // Windows gives 1 MB by default. (Linux: `raise_stack_limit` in main.rs.)
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/STACK:67108864");
+    }
+
     // Embed the app icon and version info into livre.exe (shown in Explorer,
     // the taskbar and file Properties). Needs rc.exe from the Windows SDK.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {

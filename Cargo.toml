@@ -4,7 +4,7 @@ members = ["crates/*"]
 default-members = ["crates/livre-app"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.96"
 license = "MIT OR Apache-2.0"
@@ -81,6 +81,8 @@ opt-level = 3
 [profile.dev.package.livre-render]
 opt-level = 3
 [profile.dev.package.livre-epub]
+opt-level = 3
+[profile.dev.package.livre-dict]
 opt-level = 3
 [profile.dev.package.livre-pdf]
 opt-level = 3

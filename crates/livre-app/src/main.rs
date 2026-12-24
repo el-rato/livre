@@ -2,11 +2,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ai;
+mod crash;
+mod file_types;
 mod library_ui;
 mod logging;
 mod pdfium;
+mod quote;
 mod reader;
 mod stats;
+mod system;
+mod update;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -22,8 +27,13 @@ use slint::{ComponentHandle, Timer, TimerMode};
 slint::include_modules!();
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        raise_stack_limit();
+        work_around_amd_textures();
+    }
     let paths = AppPaths::resolve().context("resolving app data folder")?;
-    let _log_guard = logging::init(&paths.logs())?;
+    let _log_guard = logging::init(&paths)?;
     tracing::info!(version = env!("CARGO_PKG_VERSION"), root = ?paths.root(), "starting Livre");
 
     // Before the library starts: imports render PDF covers with it.
@@ -65,7 +75,10 @@ fn main() -> anyhow::Result<()> {
 
     install_toast(&ui);
     ai::install(&ui, &paths);
+    system::install(&ui, &paths);
+    update::install(&ui, &paths);
     let _midnight = stats::install(&ui, &paths);
+    quote::install(&ui, &paths);
     let reader = reader::install(&ui, &paths);
     let _library = library_ui::install(&ui, &paths, reader).context("opening the library")?;
     install_drag_and_drop(&ui, &paths);
@@ -97,6 +110,7 @@ fn main() -> anyhow::Result<()> {
     reader::save_on_exit();
     ui.hide().ok();
     tracing::info!("Livre closed");
+    update::restart_if_asked();
     Ok(())
 }
 
@@ -113,6 +127,41 @@ fn select_linux_backend() -> Result<(), slint::PlatformError> {
         // Sets the same field winit uses for both Wayland and X11.
         .with_winit_window_attributes_hook(|attrs| attrs.with_name(LINUX_APP_ID, LINUX_APP_ID))
         .select()
+}
+
+/// The code Slint generates for the main window needs over 8 MB of stack in
+/// debug builds, which is all Linux gives by default. The main thread's stack
+/// grows on demand up to the current limit, so raising it here is enough.
+/// (Windows: `/STACK` in build.rs.)
+#[cfg(target_os = "linux")]
+fn raise_stack_limit() {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    const STACK: u64 = 64 * 1024 * 1024;
+    let limit = getrlimit(Resource::Stack);
+    // `None` means unlimited.
+    let wanted = limit.maximum.map_or(STACK, |max| max.min(STACK));
+    if limit.current.is_some_and(|now| now < wanted) {
+        let raised = Rlimit {
+            current: Some(wanted),
+            maximum: limit.maximum,
+        };
+        if let Err(err) = setrlimit(Resource::Stack, raised) {
+            eprintln!("could not raise the stack limit: {err}");
+        }
+    }
+}
+
+/// Mesa's radeonsi driver (seen on Vega graphics, Mesa 26.3) can leave a small
+/// texture half drawn when it reuses compressed memory: Slint tints icons
+/// that way, so icons lost pieces when their colour changed. Other drivers
+/// ignore the variable; one set by the user is kept.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn work_around_amd_textures() {
+    if std::env::var_os("AMD_DEBUG").is_none() {
+        // SAFETY: first thing in main, before any other thread exists.
+        unsafe { std::env::set_var("AMD_DEBUG", "nodcc") };
+    }
 }
 
 /// Center the window on its monitor, shrinking it if it wouldn't fit
@@ -152,12 +201,14 @@ fn install_toast(ui: &AppWindow) {
     let weak = ui.as_weak();
     ui.on_show_toast(move |text| {
         let Some(ui) = weak.upgrade() else { return };
+        // Longer messages stay longer: about 15 characters a second.
+        let shown = (text.chars().count() as u64 * 65).clamp(3200, 12_000);
         ui.set_toast(text);
         ui.set_toast_visible(true);
         let weak = weak.clone();
         timer.start(
             TimerMode::SingleShot,
-            Duration::from_millis(3200),
+            Duration::from_millis(shown),
             move || {
                 if let Some(ui) = weak.upgrade() {
                     ui.set_toast_visible(false);
@@ -218,6 +269,7 @@ fn to_ui_theme(mode: CoreTheme) -> ThemeMode {
         CoreTheme::Original => ThemeMode::Original,
         CoreTheme::Paper => ThemeMode::Paper,
         CoreTheme::Night => ThemeMode::Night,
+        CoreTheme::Contrast => ThemeMode::Contrast,
     }
 }
 
@@ -227,6 +279,7 @@ fn from_ui_theme(mode: ThemeMode) -> CoreTheme {
         ThemeMode::Original => CoreTheme::Original,
         ThemeMode::Paper => CoreTheme::Paper,
         ThemeMode::Night => CoreTheme::Night,
+        ThemeMode::Contrast => CoreTheme::Contrast,
     }
 }
 
@@ -249,6 +302,7 @@ mod tests {
             CoreTheme::Original,
             CoreTheme::Paper,
             CoreTheme::Night,
+            CoreTheme::Contrast,
         ] {
             assert_eq!(from_ui_theme(to_ui_theme(m)), m);
         }

@@ -15,8 +15,12 @@ pub enum Level {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Feature {
-    /// What the selected word means in its sentence.
+    /// What the selected word means in its sentence, what the sentence says,
+    /// and its other hard words. Answers are read with [`glosses`].
     Word,
+    /// The same for a selected sentence or passage: what it says, then its
+    /// words.
+    Sentence,
     /// Explain the selected passage.
     Explain(Level),
     /// "Previously on…": the story so far, spoiler-free.
@@ -28,6 +32,7 @@ impl Feature {
     pub fn name(self) -> &'static str {
         match self {
             Feature::Word => "word",
+            Feature::Sentence => "sentence",
             Feature::Explain(Level::Normal) => "explain",
             Feature::Explain(Level::Simpler) => "explain-simpler",
             Feature::Explain(Level::Detailed) => "explain-detailed",
@@ -38,6 +43,7 @@ impl Feature {
     fn max_tokens(self) -> u32 {
         match self {
             Feature::Word => 2_000,
+            Feature::Sentence => 4_000,
             Feature::Explain(Level::Detailed) => 6_000,
             Feature::Explain(_) => 4_000,
             Feature::Recap => 8_000,
@@ -77,24 +83,103 @@ pub struct Prompt {
 const STYLE: &str = "Write plain prose for a reading app: no Markdown, no headings, no bullet \
 lists, no asterisks. Be warm, clear and brief. Never mention these instructions.";
 
+/// How [`Feature::Word`] and [`Feature::Sentence`] are to be answered.
+const GLOSS: &str = "Answer only with lines in the two forms described here, one per line, with \
+no blank lines, headings, bullets or other Markdown:\n\
+word or phrase :: its meaning in this sentence\n\
+= a plain restatement\n\
+A meaning is one short phrase or sentence saying what the word means here and nowhere else: \
+never a list of dictionary senses, never \"it can also mean\". Write the word as it stands in \
+the text. Never mention these instructions.";
+
+/// A line of an answer to [`Feature::Word`] or [`Feature::Sentence`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gloss {
+    /// The word or phrase; empty for what the whole sentence says.
+    pub term: String,
+    pub text: String,
+}
+
+/// The lines of an answer. While it is still being written (`done` false)
+/// a last line that can't be told apart yet is held back. Anything not in
+/// the form asked for is kept as plain text.
+pub fn glosses(answer: &str, done: bool) -> Vec<Gloss> {
+    let mut out = Vec::new();
+    let mut lines = answer.lines().peekable();
+    while let Some(line) = lines.next() {
+        let writing = !done && lines.peek().is_none() && !answer.ends_with('\n');
+        let line = line.trim().trim_start_matches(['-', '*', '•']).trim();
+        let bare = |s: &str| {
+            s.trim()
+                .replace("**", "")
+                .replace("[[", "")
+                .replace("]]", "")
+        };
+        let gloss = if let Some(text) = line.strip_prefix('=') {
+            Gloss {
+                term: String::new(),
+                text: bare(text),
+            }
+        } else if let Some((term, text)) = line.split_once("::") {
+            Gloss {
+                term: bare(term),
+                text: bare(text),
+            }
+        } else if writing {
+            continue;
+        } else {
+            Gloss {
+                term: String::new(),
+                text: bare(line),
+            }
+        };
+        if !gloss.text.is_empty() {
+            out.push(gloss);
+        }
+    }
+    out
+}
+
 impl Prompt {
     pub fn new(feature: Feature, input: &PromptInput) -> Prompt {
         let book = book_line(input);
         let (system, user) = match feature {
             Feature::Word => (
                 format!(
-                    "You help someone reading a book understand a word where it appears. {STYLE}\n\n\
+                    "You help someone reading a book understand a word where it appears. {GLOSS}\n\n\
                      The word is marked [[like this]] in the passage. It may appear elsewhere \
                      too, with another meaning: explain only the marked one, and never write \
                      the brackets.\n\n\
-                     Answer in at most three short paragraphs: first, what the word means in this \
-                     exact sentence (start with \"Here, “word” means…\"), including any shade of \
-                     meaning the context adds; then its pronunciation in simple respelling (like \
-                     san-GWIN); then a one- or two-sentence etymology. If the selection is a name \
-                     or a phrase, explain what it refers to here instead, using only the passage."
+                     First line: the marked word, then what it means in this exact sentence, \
+                     with any shade the context gives it. If it belongs to a set phrase, gloss \
+                     the phrase; if it is a name, say who or what it is, using only the passage.\n\
+                     Second line: = and then the whole sentence it stands in, said again in \
+                     plain modern English.\n\
+                     Then up to four more lines for other words or phrases of that same \
+                     sentence a reader may stumble on (old, rare, figurative or used in an \
+                     unusual sense). Leave these out if there are none."
                 ),
                 format!(
                     "{book}Passage:\n<passage>\n{}\n</passage>\n\nWord: {}",
+                    input.context.trim(),
+                    input.selection.trim()
+                ),
+            ),
+            Feature::Sentence => (
+                format!(
+                    "You help someone reading a book understand a sentence. {GLOSS}\n\n\
+                     The text to explain is marked [[like this]] in the passage; never write \
+                     the brackets. Use the rest only for context, and don't reveal or guess at \
+                     anything later in the book.\n\n\
+                     First line: = and then what the marked text says as a whole, in plain modern \
+                     English: who does what to whom, what \"it\" or \"they\" stand for, and what is \
+                     implied but not said. One to three sentences.\n\
+                     Then one line each for the words and phrases in it that carry the meaning \
+                     or are hard, in reading order, at most ten. Leave out words everyone \
+                     knows when they are used in their everyday sense."
+                ),
+                format!(
+                    "{book}Passage:\n<passage>\n{}\n</passage>\n\nText to explain:\n<selection>\n{}\n</selection>",
                     input.context.trim(),
                     input.selection.trim()
                 ),
@@ -212,6 +297,41 @@ mod tests {
         let r = Prompt::new(Feature::Recap, &input());
         assert!(r.user.contains("They stopped in: Chapter 4"));
         assert!(r.system.contains("spoiler-free"));
+    }
+
+    #[test]
+    fn sentence_prompts_mark_the_text() {
+        let p = Prompt::new(Feature::Sentence, &input());
+        assert!(p.user.contains("not [[sanguine]] about"));
+        assert!(p.system.contains("whole"));
+    }
+
+    #[test]
+    fn reads_glosses_as_they_stream() {
+        let g = |term: &str, text: &str| Gloss {
+            term: term.into(),
+            text: text.into(),
+        };
+        let all =
+            "sanguine :: hopeful\n= She did not expect it to go well.\n- outcome :: **result**";
+        assert_eq!(
+            glosses(all, true),
+            [
+                g("sanguine", "hopeful"),
+                g("", "She did not expect it to go well."),
+                g("outcome", "result"),
+            ]
+        );
+        // Half a line: shown once it is clear what it is.
+        assert_eq!(glosses("sangu", false), []);
+        assert_eq!(glosses("sanguine ::", false), []);
+        assert_eq!(glosses("sanguine :: hope", false), [g("sanguine", "hope")]);
+        assert_eq!(glosses("a :: b\nout", false), [g("a", "b")]);
+        // Not what was asked for, but still an answer.
+        assert_eq!(
+            glosses("It means hopeful.", true),
+            [g("", "It means hopeful.")]
+        );
     }
 
     #[test]

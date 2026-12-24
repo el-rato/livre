@@ -127,6 +127,9 @@ fn context_around(text: &str, range: Range<usize>) -> Around {
 pub(super) struct NoteHit {
     id: i64,
     rects: Vec<Rect>,
+    /// How many of `rects`, from the first, are its text; a note's dot in
+    /// the margin comes after.
+    lines: usize,
     color: Option<HighlightColor>,
     around: Around,
 }
@@ -304,6 +307,7 @@ impl Worker {
                     MarkStyle::Fill
                 },
             });
+            let lines = rects.len();
             let mut hit_rects = rects;
             // A note: a dot in the right margin, by the highlight's first line.
             if !a.note.trim().is_empty() && range.start >= page.start {
@@ -333,6 +337,7 @@ impl Worker {
             hits.push(NoteHit {
                 id: a.id,
                 rects: hit_rects,
+                lines,
                 color: a.color,
                 around: context_around(&chapter.text, range.clone()),
             });
@@ -678,15 +683,7 @@ fn bounds(rects: &[Rect]) -> Option<Rect> {
     })
 }
 
-fn copy_to_clipboard(text: &str) -> bool {
-    match arboard::Clipboard::new().and_then(|mut c| c.set_text(text.to_string())) {
-        Ok(()) => true,
-        Err(err) => {
-            tracing::warn!(%err, "could not copy");
-            false
-        }
-    }
-}
+pub(super) use crate::quote::copy_to_clipboard;
 
 pub(super) fn install(ui: &crate::AppWindow, reader: &Shared) {
     let state = ui.global::<ReaderState>();
@@ -754,6 +751,15 @@ pub(super) fn install(ui: &crate::AppWindow, reader: &Shared) {
             me.toast("Copied");
         }
         me.clear_selection();
+    });
+    let r = reader.clone();
+    state.on_quote_selection(move || {
+        let mut me = r.borrow_mut();
+        let (text, book) = (me.selected_text(), me.book.clone());
+        me.close_popover();
+        if let (Some(ui), Some(text), Some(book)) = (me.weak.upgrade(), text, book) {
+            crate::quote::open(&ui, &text, &book);
+        }
     });
     let r = reader.clone();
     state.on_edit_note(move || {
@@ -989,12 +995,7 @@ impl Reader {
         self.notes.active = Some(hit.id);
         self.notes.around = hit.around;
         // The highlight's own lines, not the note dot.
-        let text_rects: Vec<Rect> = hit.rects.iter().filter(|r| r.h > 12.0).copied().collect();
-        let at = bounds(if text_rects.is_empty() {
-            &hit.rects
-        } else {
-            &text_rects
-        });
+        let at = bounds(&hit.rects[..hit.lines]);
         if let Some(at) = at {
             let color = hit.color.map_or(-1, |c| c.index() as i32);
             self.show_popover(&state, 2, at, color);

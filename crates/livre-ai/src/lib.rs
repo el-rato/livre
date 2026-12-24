@@ -12,7 +12,7 @@ mod prompt;
 
 pub use claude::Claude;
 pub use gemini::Gemini;
-pub use prompt::{Feature, Level, Prompt, PromptInput, marked};
+pub use prompt::{Feature, Gloss, Level, Prompt, PromptInput, glosses, marked};
 
 /// Who answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

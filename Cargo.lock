@@ -290,13 +290,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aeb9553e62312c8756a5979254fc6d7da8bbeb5986a1e17037fab932f7037917"
 dependencies = [
  "clipboard-win",
+ "image",
  "log",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
  "windows-sys 0.61.2",
+ "wl-clipboard-rs",
  "x11rb",
 ]
 
@@ -1793,6 +1797,12 @@ name = "find-msvc-tools"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
+
+[[package]]
+name = "fixedbitset"
+version = "0.5.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
 
 [[package]]
 name = "flate2"
@@ -3515,7 +3525,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "livre-ai"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anthropic",
  "blake3",
@@ -3532,7 +3542,7 @@ dependencies = [
 
 [[package]]
 name = "livre-app"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3548,18 +3558,24 @@ dependencies = [
  "livre-render",
  "livre-tts",
  "rfd",
+ "rustix 1.1.6",
+ "serde_json",
+ "sha2",
  "slint",
  "slint-build",
+ "tar",
+ "tempfile",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
  "ureq",
+ "windows-registry",
  "winresource",
 ]
 
 [[package]]
 name = "livre-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "dirs",
@@ -3578,7 +3594,7 @@ dependencies = [
 
 [[package]]
 name = "livre-dict"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "rusqlite",
  "tempfile",
@@ -3589,7 +3605,7 @@ dependencies = [
 
 [[package]]
 name = "livre-epub"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "percent-encoding",
  "quick-xml 0.37.5",
@@ -3599,7 +3615,7 @@ dependencies = [
 
 [[package]]
 name = "livre-layout"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "fontique",
  "html5ever",
@@ -3612,7 +3628,7 @@ dependencies = [
 
 [[package]]
 name = "livre-pdf"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "hayro",
  "pdfium-render",
@@ -3623,7 +3639,7 @@ dependencies = [
 
 [[package]]
 name = "livre-render"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "image",
  "livre-epub",
@@ -3635,7 +3651,7 @@ dependencies = [
 
 [[package]]
 name = "livre-tts"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "tracing",
  "windows 0.62.2",
@@ -4540,6 +4556,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "os_pipe"
+version = "1.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "54a351c59c9045dfd196da7bc84279dbe6d891c2fc0bb19b988de169dd60f1c9"
+dependencies = [
+ "libc",
+ "windows-sys 0.48.0",
+]
+
+[[package]]
 name = "owned_ttf_parser"
 version = "0.25.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4685,6 +4711,17 @@ name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
+
+[[package]]
+name = "petgraph"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8701b58ea97060d5e5b155d383a69952a60943f0e6dfe30b04c287beb0b27455"
+dependencies = [
+ "fixedbitset",
+ "hashbrown 0.15.5",
+ "indexmap",
+]
 
 [[package]]
 name = "phf"
@@ -6759,6 +6796,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree_magic_mini"
+version = "3.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8765b90061cba6c22b5831f675da109ae5561588290f9fa2317adab2714d5a6"
+dependencies = [
+ "memchr",
+ "nom 8.0.0",
+ "petgraph",
+]
+
+[[package]]
 name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8045,6 +8093,24 @@ name = "wit-bindgen"
 version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f17a85883d4e6d00e8a97c586de764dabcc06133f7f1d55dce5cdc070ad7fe59"
+
+[[package]]
+name = "wl-clipboard-rs"
+version = "0.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "959c7ac3b8afde864f7a7448ac16f29b2b83350b7eccbf77fb781c3999aa6848"
+dependencies = [
+ "libc",
+ "log",
+ "os_pipe",
+ "rustix 1.1.6",
+ "thiserror 2.0.21",
+ "tree_magic_mini",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
+]
 
 [[package]]
 name = "writeable"

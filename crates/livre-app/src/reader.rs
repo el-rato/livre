@@ -95,6 +95,11 @@ const CURL_IN_FLIGHT: u32 = 2;
 /// A drag commits once the sheet has travelled this far.
 const CURL_COMMIT: f32 = 0.22;
 
+/// Put `text` on the clipboard; whether that worked.
+pub fn copy_text(text: &str) -> bool {
+    annotate::copy_to_clipboard(text)
+}
+
 fn nearest(values: &[f32], v: f32) -> usize {
     values
         .iter()
@@ -156,6 +161,9 @@ fn theme_spec(t: ReaderTheme) -> ThemeSpec {
         ),
         ReaderTheme::Oled => s(
             "OLED", 0x000000, 0xC9C9CE, 0x7A7A80, 0x161618, 0x262628, 0xFF9F43, 0xFFB46E, true,
+        ),
+        ReaderTheme::Contrast => s(
+            "Contrast", 0x000000, 0xFFFFFF, 0xD6D6D6, 0x000000, 0xA0A0A0, 0xFFD60A, 0xFFE45C, true,
         ),
     }
 }
@@ -302,6 +310,8 @@ struct Frame {
     hits: Vec<NoteHit>,
     /// Where text can be selected on the current page.
     text_box: Option<livre_layout::Rect>,
+    /// The words on the current page, for screen readers.
+    text: String,
     bookmarked: bool,
 }
 
@@ -801,6 +811,7 @@ impl Worker {
         let frame = Frame {
             hits: Vec::new(),
             text_box: None,
+            text: String::new(),
             bookmarked,
             seq: self.seq,
             pages: [None, None, None],
@@ -840,9 +851,15 @@ impl Worker {
             .source
             .chapter_ready(pos.0)
             .and_then(|chapter| chapter.text_box(pos.1));
+        let text = self
+            .source
+            .chapter_ready(pos.0)
+            .map(|chapter| chapter.slice(chapter.page_range(pos.1)).trim().to_string())
+            .unwrap_or_default();
         let frame = Frame {
             hits,
             text_box,
+            text,
             bookmarked,
             zoom,
             pdf_page,
@@ -1061,8 +1078,9 @@ pub fn install(ui: &AppWindow, paths: &AppPaths) -> Shared {
     state.on_scrub(move |f| r.borrow().send(Cmd::Scrub(f)));
     let r = reader.clone();
     state.on_set_theme(move |i| {
-        r.borrow_mut()
-            .update_prefs(|p| p.theme = ReaderTheme::ALL[(i as usize).min(6)]);
+        r.borrow_mut().update_prefs(|p| {
+            p.theme = ReaderTheme::ALL[(i as usize).min(ReaderTheme::ALL.len() - 1)]
+        });
     });
     let r = reader.clone();
     state.on_set_font(move |i| {
@@ -1572,6 +1590,7 @@ impl Reader {
             self.recap_on_open();
         }
         self.notes.hits = frame.hits;
+        state.set_page_text(frame.text.into());
         let text = frame.text_box.map(|r| annotate::page_rect(&r));
         state.set_text_box(text.unwrap_or_default());
         state.set_bookmarked(frame.bookmarked);

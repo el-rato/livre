@@ -8,6 +8,8 @@ export global KeyNav {
     in-out property <bool> on-control;
     // The open book was opened from the keyboard: return to it afterwards.
     in-out property <bool> opened-by-key;
+    // Something covers the pages: controls in it must not scroll them.
+    in-out property <bool> covered;
     out property <int> reset-tick;
     out property <int> reveal-tick;
     out property <length> reveal-y;
@@ -22,11 +24,25 @@ export global KeyNav {
     }
 }
 
+// A sheet of paper lying on the page.
+export component CardSurface inherits Rectangle {
+    border-radius: Theme.radius-large;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.card-line;
+    drop-shadow-blur: 18px;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-color: Theme.card-shadow;
+}
+
 // Makes its parent a Tab stop: Enter or Space activates it, and a ring shows
 // while it has focus. Never focused by clicks, so mouse users don't see it.
 export component FocusRing inherits FocusScope {
     in property <length> radius: 8px;
     in property <length> gap: 4px; // leaves 2px between control and ring
+    in property <color> tint: Theme.accent;
+    // For controls in the reader: nothing of the library scrolls along.
+    in property <bool> in-reader: false;
     // Off for controls outside the scrolling pages (the sidebar).
     in property <bool> in-page: true;
     callback activated();
@@ -35,6 +51,9 @@ export component FocusRing inherits FocusScope {
 
     focus-on-click: false;
     focus-gained(reason) => {
+        if (root.in-reader || KeyNav.covered) {
+            return;
+        }
         if (root.in-page) {
             KeyNav.on-control = true;
             if (reason != FocusReason.window-activation) {
@@ -47,7 +66,7 @@ export component FocusRing inherits FocusScope {
         }
     }
     focus-lost => {
-        if (root.in-page) {
+        if (root.in-page && !root.in-reader) {
             KeyNav.on-control = false;
         }
     }
@@ -77,10 +96,18 @@ export component FocusRing inherits FocusScope {
         height: root.height + 2 * root.gap;
         border-radius: root.radius + root.gap;
         border-width: 2px;
-        border-color: Theme.accent;
+        border-color: root.tint;
         opacity: root.has-focus ? 1 : 0;
         animate opacity { duration: Theme.fast; easing: ease-out; }
     }
+}
+
+// The name of a sidebar icon while the sidebar is an icon rail; drawn by the
+// window, over everything.
+export global RailTip {
+    in-out property <string> text;
+    in-out property <length> y;
+    in-out property <bool> shown;
 }
 
 // A vertically scrolling page that follows keyboard focus.
@@ -153,6 +180,9 @@ export component SidebarItem inherits Rectangle {
         ring.focus();
     }
 
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
     height: 36px;
     border-radius: 8px;
     background: selected ? Theme.accent-soft : touch.has-hover ? Theme.hover : transparent;
@@ -160,7 +190,24 @@ export component SidebarItem inherits Rectangle {
 
     touch := TouchArea {
         mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        clicked => {
+            RailTip.shown = false;
+            root.clicked();
+        }
+        changed has-hover => {
+            if (!self.has-hover && RailTip.text == root.label) {
+                RailTip.shown = false;
+            }
+        }
+    }
+    Timer {
+        interval: 350ms;
+        running: Theme.compact && touch.has-hover && !touch.pressed && !(RailTip.shown && RailTip.text == root.label);
+        triggered => {
+            RailTip.text = root.label;
+            RailTip.y = root.absolute-position.y + root.height / 2;
+            RailTip.shown = true;
+        }
     }
     ring := FocusRing {
         in-page: false;
@@ -197,7 +244,7 @@ export component SidebarItem inherits Rectangle {
                 animate opacity { duration: Theme.fast; }
             }
         }
-        Text {
+        if !Theme.compact: Text {
             text: root.label;
             font-size: 14px;
             font-weight: root.selected ? 600 : 400;
@@ -213,6 +260,9 @@ export component PrimaryButton inherits Rectangle {
     in property <image> icon;
     callback clicked;
 
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
     height: 36px;
     horizontal-stretch: 0;
     border-radius: 18px;
@@ -293,8 +343,11 @@ export component PageHeader inherits HorizontalLayout {
     in property <string> subtitle;
 
     spacing: 16px;
+    // Titles stay put from page to page, with or without a line above.
+    height: Theme.compact ? 54px : 58px;
     VerticalLayout {
         horizontal-stretch: 1;
+        alignment: end;
         spacing: 2px;
         if root.subtitle != "": Text {
             text: root.subtitle;
@@ -304,7 +357,7 @@ export component PageHeader inherits HorizontalLayout {
         }
         Text {
             text: root.title;
-            font-size: 32px;
+            font-size: Theme.compact ? 28px : 32px;
             font-weight: 700;
             letter-spacing: -0.6px;
             color: Theme.text;
@@ -322,13 +375,17 @@ export component ThemeSwatch inherits VerticalLayout {
     in property <brush> page;
     in property <color> ink;
     in property <bool> selected;
+    in property <length> tile: 104px;
     callback clicked;
 
+    accessible-role: button;
+    accessible-label: root.label + (root.selected ? ", chosen" : "");
+    accessible-action-default => { root.clicked(); }
     spacing: 8px;
 
     Rectangle {
-        width: 104px;
-        height: 76px;
+        width: root.tile;
+        height: root.tile * 0.73;
         border-radius: 12px;
         background: root.page;
         border-width: root.selected ? 3px : 1px;
@@ -370,10 +427,15 @@ export component GhostButton inherits Rectangle {
     in property <image> icon;
     callback clicked;
 
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
     height: 30px;
     horizontal-stretch: 0;
     border-radius: 8px;
-    background: touch.pressed ? Theme.hover.darker(0.3) : touch.has-hover ? Theme.hover : transparent;
+    border-width: Theme.contrast ? 1px : 0px;
+    border-color: Theme.separator;
+    background: Theme.text.with-alpha(touch.pressed ? 0.16 : touch.has-hover ? 0.1 : 0.06);
     animate background { duration: Theme.fast; }
 
     touch := TouchArea {
@@ -385,18 +447,80 @@ export component GhostButton inherits Rectangle {
         activated => { root.clicked(); }
     }
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
+        padding-left: 12px;
+        padding-right: 12px;
         spacing: 6px;
         if root.icon.width > 0: Icon {
             source: root.icon;
             size: 14px;
+            tint: Theme.text;
         }
         Text {
             text: root.text;
             font-size: 13px;
-            color: Theme.text-secondary;
+            font-weight: 600;
+            color: Theme.text;
             vertical-alignment: center;
+        }
+    }
+}
+
+component StepButton inherits Rectangle {
+    in property <string> sign;
+    in property <string> name;
+    callback clicked;
+    accessible-role: button;
+    accessible-label: root.name;
+    accessible-action-default => { root.clicked(); }
+    width: 30px;
+    border-radius: 8px;
+    background: touch.pressed ? Theme.text.with-alpha(0.14) : touch.has-hover ? Theme.text.with-alpha(0.08) : transparent;
+    animate background { duration: Theme.fast; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    FocusRing {
+        gap: 0px;
+        activated => { root.clicked(); }
+    }
+    Text {
+        text: root.sign;
+        font-size: 17px;
+        color: Theme.text;
+    }
+}
+
+// A number to nudge down or up: [ −  10 min  + ]
+export component Stepper inherits Rectangle {
+    in property <string> name;
+    in property <string> value;
+    callback step(int); // -1 · +1
+    height: 30px;
+    horizontal-stretch: 0;
+    border-radius: 8px;
+    border-width: Theme.contrast ? 1px : 0px;
+    border-color: Theme.separator;
+    background: Theme.text.with-alpha(0.06);
+    HorizontalLayout {
+        StepButton {
+            sign: "−";
+            name: root.name + ": less";
+            clicked => { root.step(-1); }
+        }
+        Text {
+            text: root.value;
+            min-width: 62px;
+            font-size: 13px;
+            font-weight: 600;
+            color: Theme.text;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        StepButton {
+            sign: "+";
+            name: root.name + ": more";
+            clicked => { root.step(1); }
         }
     }
 }
@@ -415,6 +539,12 @@ export component Segmented inherits Rectangle {
         }
     }
 
+    // Names the choice for screen readers.
+    in property <string> name;
+    accessible-role: combobox;
+    accessible-label: root.name;
+    accessible-value: root.options[root.selected];
+    accessible-action-default => { root.pick(Math.mod(root.selected + 1, root.options.length)); }
     width: root.options.length * root.slot + 4px;
     height: 30px;
     border-radius: 8px;
@@ -508,9 +638,8 @@ export component SettingsGroup inherits VerticalLayout {
         font-weight: 600;
         color: Theme.text-secondary;
     }
-    Rectangle {
-        border-radius: Theme.radius;
-        background: Theme.surface;
+    CardSurface {
+        border-radius: 13px;
         VerticalLayout {
             padding-left: 16px;
             padding-right: 16px;
@@ -608,6 +737,8 @@ export component SearchField inherits Rectangle {
                 vertical-alignment: center;
             }
             input := TextInput {
+                accessible-role: text-input;
+                accessible-label: root.placeholder;
                 width: parent.width;
                 height: parent.height;
                 text <=> root.text;

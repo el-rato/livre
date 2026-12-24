@@ -13,7 +13,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-pub use context::{Definition, MAX_PARTS};
+pub use context::{Definition, MAX_PARTS, Reading};
 
 /// Where the data comes from (the app downloads it on first use).
 pub const SOURCE_URL: &str = "https://github.com/globalwordnet/english-wordnet/releases/download/2026-edition/english-wordnet-2026.zip";
@@ -641,6 +641,25 @@ mod tests {
     }
 
     #[test]
+    fn a_word_brings_its_sentence() {
+        let (_dir, dict) = sample_dict();
+        let r = dict
+            .read(
+                "bank",
+                "He was able. She ran to the ",
+                " to study. It rained.",
+            )
+            .unwrap();
+        assert_eq!(r.sentence, "She ran to the bank to study.");
+        let others: Vec<_> = r.others.iter().map(|e| (e.lemma.as_str(), e.pos)).collect();
+        assert_eq!(others, [("run", Pos::Verb), ("study", Pos::Verb)]);
+        assert!(r.others.iter().all(|e| e.senses.len() == 1));
+        // Nothing around it: nothing more to say.
+        let r = dict.read("bank", "", "").unwrap();
+        assert!(r.sentence.is_empty() && r.others.is_empty());
+    }
+
+    #[test]
     fn long_selections_are_read_to_the_end() {
         let (_dir, dict) = sample_dict();
         let found = dict
@@ -710,7 +729,7 @@ mod tests {
                 "The [bark] of the old oak tree was rough.",
                 "tough protective",
             ),
-            ("The dog gave a loud [bark].", "sound"),
+            ("The dog gave a loud [bark].", "sound|noise"),
             (
                 "The ship's [crew] hauled the sails.",
                 "vessel|ship|work|aircraft",
@@ -739,6 +758,77 @@ mod tests {
                 "ground water|flow of",
             ),
             ("He was [struck] by her beauty.", "impress|affect|strik"),
+            (
+                "The [captain] of the merchant ship ordered the crew aloft.",
+                "ship",
+            ),
+            (
+                "The [captain] saluted the major and led his company of soldiers forward.",
+                "rank",
+            ),
+            (
+                "The cat chased a [mouse] across the kitchen floor.",
+                "rodent",
+            ),
+            (
+                "He clicked the [mouse] and the computer screen lit up.",
+                "electronic|cursor",
+            ),
+            (
+                "She picked up her [pen] and wrote a letter in black ink.",
+                "writing",
+            ),
+            (
+                "The farmer drove the pigs back into the [pen].",
+                "livestock|enclosure|animal",
+            ),
+            (
+                "The [crane] lifted the steel beams onto the building.",
+                "lift",
+            ),
+            (
+                "A white [crane] waded through the marsh, a tall bird with long legs.",
+                "bird",
+            ),
+            ("They ate [bass] caught that morning in the lake.", "fish"),
+            (
+                "He sang [bass] in the church choir.",
+                "voice|sing|pitch|part",
+            ),
+            (
+                "The [bat] flew out of the cave at dusk.",
+                "mammal|nocturnal",
+            ),
+            (
+                "He swung the [bat] and hit the ball over the fence.",
+                "club|baseball|hit",
+            ),
+            (
+                "The [plant] needs water and sunlight to grow.",
+                "organism|living",
+            ),
+            (
+                "Hundreds of workers lost their jobs when the [plant] closed.",
+                "industrial|building",
+            ),
+            (
+                "The [court] found him guilty of murder.",
+                "law|judicial|judge",
+            ),
+            (
+                "The king and his [court] rode out to hunt.",
+                "sovereign|royal|king",
+            ),
+            ("The [scale] of the fish glittered.", "fish|plate|flake"),
+            ("The nurse weighed the baby on the [scale].", "weigh"),
+            (
+                "The old man leaned on his [staff] as he walked up the hill.",
+                "stick|rod",
+            ),
+            (
+                "The hotel [staff] carried their bags upstairs.",
+                "personnel|workers|assist",
+            ),
         ];
         let mut right = 0;
         for (text, want) in cases {

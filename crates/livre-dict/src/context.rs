@@ -7,6 +7,7 @@
 //! meaning is still listed.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use crate::{Dictionary, Entry, Pos, Result, Sense, normalize};
 
@@ -30,6 +31,17 @@ pub enum Definition {
     /// A longer passage: its words and phrases in reading order, each with
     /// the meaning that fits best.
     Passage { parts: Vec<Entry>, more: bool },
+}
+
+/// A selection read in its sentence.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reading {
+    pub found: Definition,
+    /// The sentence a word or phrase stands in, on one line (empty for a
+    /// passage, or when the selection is all there is of it).
+    pub sentence: String,
+    /// The sentence's other words, each with the meaning that fits it there.
+    pub others: Vec<Entry>,
 }
 
 #[derive(Debug, Clone)]
@@ -260,6 +272,80 @@ struct Passage<'a> {
     stems: Vec<String>,
     /// How telling each word is, by index: rare words say more.
     weights: HashMap<usize, f32>,
+    /// The tokens of the selection's own sentence: they tell the most.
+    sentence: Range<usize>,
+}
+
+/// Abbreviations whose full stop doesn't end a sentence.
+const ABBREVIATIONS: &[&str] = &[
+    "mr", "mrs", "ms", "dr", "st", "prof", "rev", "hon", "capt", "col", "gen", "lt", "sgt",
+    "messrs", "mme", "mlle", "jr", "sr", "vs", "etc", "e.g", "i.e", "no", "vol", "fig",
+];
+
+/// Where sentences end in `text`: just after the full stop and any closing
+/// quotes, or at a line break.
+fn sentence_ends(text: &str) -> Vec<usize> {
+    let closing = |c: char| matches!(c, '"' | '”' | '’' | '\'' | ')' | ']' | '»');
+    let mut out = Vec::new();
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let (at, c) = chars[i];
+        i += 1;
+        if c == '\n' {
+            out.push(at + 1);
+            continue;
+        }
+        if !matches!(c, '.' | '!' | '?' | '…') {
+            continue;
+        }
+        while chars
+            .get(i)
+            .is_some_and(|&(_, c)| closing(c) || matches!(c, '.' | '!' | '?' | '…'))
+        {
+            i += 1;
+        }
+        let end = chars.get(i).map_or(text.len(), |&(at, _)| at);
+        if text[end..].starts_with(|c: char| !c.is_whitespace()) {
+            continue; // "3.14", "e.g."
+        }
+        // “Stop!” he said: a small letter carries the sentence on.
+        let next = text[end..]
+            .trim_start_matches([' ', '\u{a0}'])
+            .trim_start_matches(['"', '“', '‘', '\'', '(']);
+        if next.starts_with(char::is_lowercase) {
+            continue;
+        }
+        if c == '.' {
+            let word = text[..at]
+                .rsplit(|c: char| c.is_whitespace() || matches!(c, '(' | '“' | '"' | '‘'))
+                .next()
+                .unwrap_or("");
+            let initial =
+                word.chars().count() == 1 && word != "I" && word.starts_with(char::is_uppercase);
+            if initial || ABBREVIATIONS.contains(&word.to_lowercase().as_str()) {
+                continue;
+            }
+        }
+        out.push(end);
+    }
+    out
+}
+
+/// The parts of `before` and `after` in the same sentence as `selection`.
+fn sentence_sides<'a>(before: &'a str, selection: &str, after: &'a str) -> (&'a str, &'a str) {
+    // Judged on the whole text: what follows a full stop matters.
+    let all = format!("{before}{selection}{after}");
+    let (start, end) = (before.len(), before.len() + selection.trim_end().len());
+    let ends = sentence_ends(&all);
+    let from = ends.iter().rev().find(|&&e| e <= start).copied();
+    let to = ends.iter().find(|&&e| e >= end).copied();
+    let from = from.unwrap_or(0);
+    let to = to.unwrap_or(all.len()).max(before.len() + selection.len());
+    (
+        &before[from..],
+        &after[..to - before.len() - selection.len()],
+    )
 }
 
 impl Passage<'_> {
@@ -386,7 +472,12 @@ impl Passage<'_> {
             }
             seen.push(s.clone());
             let far = at.abs_diff(i).min(end.abs_diff(i));
-            let near = if far <= 12 { 2.0 } else { 0.5 };
+            let near = match self.sentence.contains(&i) {
+                true if far <= 12 => 2.0,
+                true => 1.5,
+                false if far <= 12 => 1.0,
+                false => 0.5,
+            };
             score += self.weight(i)? * near;
         }
         Ok(score.min(3.0))
@@ -518,16 +609,24 @@ impl Dictionary {
     /// What `selection` means between `before` and `after`, the text around
     /// it in the book (either may be empty).
     pub fn define(&self, selection: &str, before: &str, after: &str) -> Result<Definition> {
+        Ok(self.read(selection, before, after)?.found)
+    }
+
+    /// [`Dictionary::define`], with the sentence a word or phrase stands in
+    /// and what its other words mean there.
+    pub fn read(&self, selection: &str, before: &str, after: &str) -> Result<Reading> {
+        let (lead, trail) = sentence_sides(before, selection, after);
+        let (in_lead, in_trail) = (tokens(lead).len(), tokens(trail).len());
         let mut all = tokens(before);
         all.drain(..all.len().saturating_sub(WINDOW));
-        let mut start = all.len();
+        let start = all.len();
         // Punctuation right before the selection still separates.
         let ends_split = |s: &str| {
             s.trim_end_matches(' ')
                 .ends_with(|c: char| !c.is_alphanumeric())
         };
         let selected = tokens(selection);
-        let mut end = start + selected.len();
+        let end = start + selected.len();
         all.extend(selected);
         if let Some(t) = all.get_mut(start) {
             t.split |= ends_split(before);
@@ -538,19 +637,49 @@ impl Dictionary {
             t.split |= ends_split(selection);
         }
         all.extend(rest);
+        let sentence = start.saturating_sub(in_lead)..(end + in_trail).min(all.len());
         let stems = all.iter().map(|t| stem(&t.norm)).collect();
         let mut p = Passage {
             dict: self,
             tokens: all,
             stems,
             weights: HashMap::new(),
+            sentence: sentence.clone(),
         };
-        let none = Definition::Term {
-            entries: Vec::new(),
-            fits: false,
+        let found = self.define_at(&mut p, start, end)?;
+        let mut reading = Reading {
+            found,
+            sentence: String::new(),
+            others: Vec::new(),
         };
+        if let Definition::Term { entries, .. } = &reading.found
+            && start < end
+            && sentence.len() > end - start
+        {
+            let known: Vec<String> = entries.iter().map(|e| e.lemma.clone()).collect();
+            reading.sentence = format!("{lead}{selection}{trail}")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            // Read whole, so that a set phrase around the selection counts
+            // as one here too.
+            if let Definition::Passage { mut parts, .. } =
+                self.passage(&mut p, sentence.start, sentence.end)?
+            {
+                parts.retain(|e| !known.contains(&e.lemma));
+                reading.others = parts;
+            }
+        }
+        Ok(reading)
+    }
+
+    /// What the tokens `start..end` of `p` mean.
+    fn define_at(&self, p: &mut Passage, mut start: usize, mut end: usize) -> Result<Definition> {
         if start == end {
-            return Ok(none);
+            return Ok(Definition::Term {
+                entries: Vec::new(),
+                fits: false,
+            });
         }
 
         // The whole selection as one phrase.
@@ -575,7 +704,7 @@ impl Dictionary {
                 let fits = p.rank(start, end, &mut entries)?;
                 return Ok(Definition::Term { entries, fits });
             }
-            return self.passage(&mut p, start, end);
+            return self.passage(p, start, end);
         }
         end = start + 1;
 
@@ -626,5 +755,36 @@ impl Dictionary {
             i += step;
         }
         Ok(Definition::Passage { parts, more })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sentence(text: &str) -> String {
+        let (before, rest) = text.split_once('[').unwrap();
+        let (word, after) = rest.split_once(']').unwrap();
+        let (a, b) = sentence_sides(before, word, after);
+        format!("{a}{word}{b}").trim().to_string()
+    }
+
+    #[test]
+    fn finds_the_sentence_around_a_word() {
+        for (text, want) in [
+            ("One. Two [three] four. Five.", "Two three four."),
+            (
+                "Oh! I saw Mr. Darcy [bow] to J. Smith at 3.14. Then he left.",
+                "I saw Mr. Darcy bow to J. Smith at 3.14.",
+            ),
+            ("“Stop!” he [cried]. “Why?” she asked.", "“Stop!” he cried."),
+            ("Title\nA [word] here\nNext", "A word here"),
+            ("First one. [Second one.] Third.", "Second one."),
+            ("He [left.] She stayed.", "He left."),
+            ("“I am [tired].” He slept.", "“I am tired.”"),
+            ("[alone]", "alone"),
+        ] {
+            assert_eq!(sentence(text), want, "{text}");
+        }
     }
 }

@@ -1,6 +1,6 @@
 // AI features (spec §9): shared state, and the AI section of Settings.
 import { Theme, Icons } from "theme.slint";
-import { FocusRing, GhostButton, Icon, KeyNav, PrimaryButton, RowLine, Segmented, SettingsGroup, SettingsRow } from "components.slint";
+import { FocusRing, GhostButton, Icon, KeyNav, PrimaryButton, RowLine, Segmented, SettingsGroup, SettingsRow, Stepper } from "components.slint";
 
 // One streamed answer.
 export struct AiAnswer {
@@ -8,6 +8,13 @@ export struct AiAnswer {
     busy: bool,
     text: string,
     error: string,
+}
+
+// A line of the "in this sentence" answer: a word and its meaning there, or
+// (no term) what the whole sentence says.
+export struct AiGloss {
+    term: string,
+    text: string,
 }
 
 export global AiState {
@@ -28,6 +35,7 @@ export global AiState {
 
     // Answers.
     in-out property <AiAnswer> word-answer;
+    in-out property <[AiGloss]> word-parts; // word-answer, line by line
     in-out property <AiAnswer> explain-answer;
     in-out property <AiAnswer> recap-answer;
     // Explain card: 0 normal · 1 simpler · 2 more detail.
@@ -48,6 +56,14 @@ export component Toggle inherits Rectangle {
     in property <bool> enabled: true;
     callback toggled(bool);
 
+    // Names the switch for screen readers.
+    in property <string> name;
+    accessible-role: switch;
+    accessible-label: root.name;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.flip(); }
     width: 40px;
     height: 24px;
     border-radius: 12px;
@@ -89,6 +105,7 @@ component ToggleRow inherits SettingsRow {
     in property <bool> checked;
     callback toggled(bool);
     Toggle {
+        name: root.title;
         checked: root.checked;
         enabled: root.enabled;
         toggled(on) => { root.toggled(on); }
@@ -114,6 +131,7 @@ export component AiSettings inherits VerticalLayout {
             title: "Answers from";
             Segmented {
                 slot: 76px;
+                name: "Answers from";
                 options: ["Claude", "Gemini"];
                 selected: AiState.provider-index;
                 changed(i) => { AiState.set-provider(i); }
@@ -121,8 +139,8 @@ export component AiSettings inherits VerticalLayout {
         }
         RowLine { }
         ToggleRow {
-            title: "Word meaning in context";
-            detail: "Shown under the dictionary entry.";
+            title: "Meaning in the sentence";
+            detail: "In Define: what the whole sentence says, and what its words mean there.";
             checked: AiState.word;
             enabled: AiState.enabled;
             toggled(on) => { AiState.set-pref(1, on); }
@@ -146,19 +164,10 @@ export component AiSettings inherits VerticalLayout {
         if AiState.recap && AiState.enabled: RowLine { }
         if AiState.recap && AiState.enabled: SettingsRow {
             title: "Offer a recap after";
-            HorizontalLayout {
-                spacing: 2px;
-                GhostButton { text: "−"; clicked => { AiState.change-recap-days(-1); } }
-                Text {
-                    text: AiState.recap-days + (AiState.recap-days == 1 ? " day" : " days");
-                    font-size: 13px;
-                    font-weight: 600;
-                    color: Theme.text;
-                    vertical-alignment: center;
-                    min-width: 54px;
-                    horizontal-alignment: center;
-                }
-                GhostButton { text: "+"; clicked => { AiState.change-recap-days(1); } }
+            Stepper {
+                name: "Days before a recap";
+                value: AiState.recap-days + (AiState.recap-days == 1 ? " day" : " days");
+                step(by) => { AiState.change-recap-days(by); }
             }
         }
     }
@@ -206,6 +215,8 @@ export component AiSettings inherits VerticalLayout {
                     vertical-alignment: center;
                 }
                 key-input := TextInput {
+                    accessible-role: text-input;
+                    accessible-label: AiState.provider-name + " API key";
                     x: 12px;
                     width: parent.width - 24px;
                     height: parent.height;

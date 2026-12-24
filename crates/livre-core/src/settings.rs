@@ -18,6 +18,8 @@ pub enum ThemeMode {
     Original,
     Paper,
     Night,
+    /// White on black with strong edges.
+    Contrast,
 }
 
 /// Page colours in the reader.
@@ -32,10 +34,12 @@ pub enum ReaderTheme {
     Focus,
     Night,
     Oled,
+    /// White on black, for low vision.
+    Contrast,
 }
 
 impl ReaderTheme {
-    pub const ALL: [ReaderTheme; 7] = [
+    pub const ALL: [ReaderTheme; 8] = [
         ReaderTheme::Original,
         ReaderTheme::Quiet,
         ReaderTheme::Paper,
@@ -43,6 +47,7 @@ impl ReaderTheme {
         ReaderTheme::Focus,
         ReaderTheme::Night,
         ReaderTheme::Oled,
+        ReaderTheme::Contrast,
     ];
 
     pub fn index(self) -> usize {
@@ -113,6 +118,56 @@ pub struct Settings {
     pub reader: ReaderPrefs,
     pub ai: AiPrefs,
     pub stats: StatsPrefs,
+    pub quote: QuotePrefs,
+    pub updates: UpdatePrefs,
+}
+
+/// Looking for new versions of Livre.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdatePrefs {
+    /// Ask GitHub for a newer version at start.
+    pub check: bool,
+}
+
+impl Default for UpdatePrefs {
+    fn default() -> Self {
+        Self { check: true }
+    }
+}
+
+/// How quote images looked last time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QuotePrefs {
+    /// 0 story · 1 portrait · 2 square.
+    pub shape: usize,
+    /// Name of the background; "Cover" for the book's cover.
+    pub background: String,
+    pub font: String,
+    pub size: usize,
+    pub italic: bool,
+    pub centered: bool,
+    pub mark: bool,
+    /// Name the author and book.
+    pub credit: bool,
+    pub jpeg: bool,
+}
+
+impl Default for QuotePrefs {
+    fn default() -> Self {
+        Self {
+            shape: 0,
+            background: "Paper".into(),
+            font: "Literata".into(),
+            size: 4,
+            italic: false,
+            centered: true,
+            mark: true,
+            credit: true,
+            jpeg: false,
+        }
+    }
 }
 
 /// Reading goal (spec §10).
@@ -223,6 +278,11 @@ mod tests {
                 ..Default::default()
             },
             stats: StatsPrefs { goal_minutes: 25 },
+            quote: QuotePrefs {
+                shape: 2,
+                ..QuotePrefs::default()
+            },
+            updates: UpdatePrefs { check: false },
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);

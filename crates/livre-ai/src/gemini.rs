@@ -81,7 +81,7 @@ impl AiProvider for Gemini {
 fn request(prompt: &Prompt) -> Value {
     let thinking = match prompt.feature {
         Feature::Word | Feature::Explain(Level::Simpler) => "LOW",
-        Feature::Explain(_) | Feature::Recap => "MEDIUM",
+        Feature::Explain(_) | Feature::Sentence | Feature::Recap => "MEDIUM",
     };
     json!({
         "systemInstruction": { "parts": [{ "text": prompt.system }] },

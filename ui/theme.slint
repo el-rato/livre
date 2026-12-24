@@ -9,33 +9,43 @@ import "../assets/fonts/Literata-Regular.ttf";
 import "../assets/fonts/Literata-SemiBold.ttf";
 import "../assets/fonts/Literata-Bold.ttf";
 
-export enum ThemeMode { auto, original, paper, night }
+export enum ThemeMode { auto, original, paper, night, contrast }
 
 export global Theme {
     in-out property <ThemeMode> mode: ThemeMode.auto;
 
-    out property <bool> dark: mode == ThemeMode.night
+    // High contrast: white on black, bright yellow, visible edges.
+    out property <bool> contrast: mode == ThemeMode.contrast;
+    out property <bool> dark: mode == ThemeMode.night || contrast
         || (mode == ThemeMode.auto && Palette.color-scheme == ColorScheme.dark);
     out property <bool> paper: mode == ThemeMode.paper;
 
     // Surfaces
-    out property <color> background: dark ? #1c1c1e : paper ? #f8f1e3 : #ffffff;
-    out property <color> surface: dark ? #242426 : paper ? #efe6d2 : #f5f5f7;
-    out property <color> card: dark ? #2c2c2e : paper ? #fbf6ea : #ffffff;
+    out property <color> background: contrast ? #000000 : dark ? #161618 : paper ? #f3ead8 : #f5f5f8;
+    out property <color> surface: contrast ? #000000 : dark ? #1d1d20 : paper ? #eadfc8 : #ebebf0;
+    out property <color> card: contrast ? #000000 : dark ? #26262a : paper ? #fefaf1 : #ffffff;
+    // A card's edge is a breath of shadow, not an outline.
+    out property <color> card-line: contrast ? #a0a0a0 : dark ? #ffffff14 : paper ? #6b451a1a : #0000000f;
+    out property <color> card-shadow: dark ? #00000000 : paper ? #5a3c1424 : #1c1c3c1c;
     // Something lying on a control, like a segmented picker's thumb.
-    out property <color> raised: dark ? #636366 : #ffffff;
-    out property <color> separator: dark ? #3a3a3c : paper ? #e0d4bc : #e5e5ea;
-    out property <color> hover: dark ? #ffffff10 : #0000000a;
+    out property <color> raised: contrast ? #5c5c00 : dark ? #636366 : #ffffff;
+    out property <color> separator: contrast ? #a0a0a0 : dark ? #3a3a3c : paper ? #e0d4bc : #e2e2e8;
+    out property <color> hover: contrast ? #ffffff33 : dark ? #ffffff10 : #0000000a;
 
     // Text
-    out property <color> text: dark ? #f2f2f7 : paper ? #3b2f20 : #1d1d1f;
-    out property <color> text-secondary: dark ? #98989d : paper ? #7a6a55 : #6e6e73;
-    out property <color> text-tertiary: dark ? #636366 : paper ? #b3a389 : #c7c7cc;
+    out property <color> text: contrast ? #ffffff : dark ? #f2f2f7 : paper ? #3b2f20 : #1d1d1f;
+    out property <color> text-secondary: contrast ? #e6e6e6 : dark ? #98989d : paper ? #7a6a55 : #6e6e73;
+    out property <color> text-tertiary: contrast ? #c0c0c0 : dark ? #636366 : paper ? #b3a389 : #c7c7cc;
 
     // Accent (warm orange)
-    out property <color> accent: dark ? #ff9f43 : #f07f1d;
-    out property <color> accent-soft: dark ? #ff9f4326 : #f07f1d1f;
-    out property <color> on-accent: #ffffff;
+    out property <color> accent: contrast ? #ffd60a : dark ? #ff9f43 : #f07f1d;
+    out property <color> accent-soft: contrast ? #ffd60a40 : dark ? #ff9f4326 : #f07f1d1f;
+    out property <color> on-accent: contrast ? #000000 : #ffffff;
+
+    // Layout: a narrow (tiled) window gets an icon rail and tighter pages.
+    in-out property <length> window-width: 1180px;
+    out property <bool> compact: window-width < 860px;
+    out property <length> page-padding: compact ? 22px : 36px;
 
     // Shape & type
     out property <length> radius: 10px;
@@ -55,6 +65,7 @@ export global Icons {
     out property <image> library: @image-url("../assets/icons/library.svg");
     out property <image> document: @image-url("../assets/icons/file-text.svg");
     out property <image> highlight: @image-url("../assets/icons/highlighter.svg");
+    out property <image> quote: @image-url("../assets/icons/quote.svg");
     out property <image> stats: @image-url("../assets/icons/chart-column.svg");
     out property <image> flame: @image-url("../assets/icons/flame.svg");
     out property <image> settings: @image-url("../assets/icons/settings.svg");

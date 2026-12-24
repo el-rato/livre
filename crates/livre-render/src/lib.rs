@@ -7,6 +7,7 @@
 //! arrives in M6.
 
 mod curl;
+pub mod quote;
 
 pub use curl::{Curl, CurlStyle, render_curl};
 

@@ -19,7 +19,8 @@ pub use library::{
 pub use locator::Locator;
 pub use paths::AppPaths;
 pub use settings::{
-    AiPrefs, AiVendor, PageTurn, ReaderPrefs, ReaderTheme, Settings, StatsPrefs, ThemeMode,
+    AiPrefs, AiVendor, PageTurn, QuotePrefs, ReaderPrefs, ReaderTheme, Settings, StatsPrefs,
+    ThemeMode,
 };
 pub use stats::{Session, Streak, Totals};
 pub use watch::FolderWatcher;

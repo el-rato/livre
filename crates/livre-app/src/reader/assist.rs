@@ -69,7 +69,7 @@ impl Reader {
     }
 
     /// Ask what the selection means where it is (from Define): a word or
-    /// phrase is defined, anything longer explained.
+    /// phrase with its sentence, or a longer passage with its words.
     pub(super) fn define_in_context(&mut self, text: &str) {
         let allowed = ai::with(|s| s.allowed(Feature::Word)).unwrap_or(false);
         if !allowed || text.is_empty() {
@@ -78,7 +78,7 @@ impl Reader {
         }
         let input = self.selection_input(text.to_string());
         let feature = if text.split_whitespace().count() > PHRASE_WORDS {
-            Feature::Explain(Level::Normal)
+            Feature::Sentence
         } else {
             Feature::Word
         };

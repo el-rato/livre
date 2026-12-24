@@ -31,6 +31,14 @@ export global CoverZoom {
     in-out property <length> window-height;
 }
 
+// How a screen reader names a book.
+export global BookName {
+    public pure function of(book: BookItem) -> string {
+        book.title + (book.author != "" ? ", by " + book.author : "")
+            + (book.progress > 0 ? ", " + Math.round(book.progress * 100) + "% read" : "")
+    }
+}
+
 // The book itself: a real cover, or a generated typographic one.
 export component BookCover inherits Rectangle {
     in property <BookItem> book;
@@ -80,8 +88,8 @@ export component BookCover inherits Rectangle {
 
     border-radius: 4px;
     background: book.tint;
-    drop-shadow-blur: lifted ? 20px : 8px;
-    drop-shadow-offset-y: lifted ? 10px : 3px;
+    drop-shadow-blur: lifted ? 26px : 14px;
+    drop-shadow-offset-y: lifted ? 12px : 5px;
     drop-shadow-color: flat || away ? #00000000 : lifted ? #00000052 : #00000038;
     animate drop-shadow-blur, drop-shadow-offset-y, drop-shadow-color { duration: Theme.fast; easing: ease-out; }
 
@@ -96,34 +104,64 @@ export component BookCover inherits Rectangle {
             image-fit: cover;
         }
 
-        if !root.book.has-cover: VerticalLayout {
-            padding: parent.width * 0.1;
-            padding-top: parent.width * 0.14;
-            spacing: 8px;
-            Text {
-                text: root.book.title;
-                font-family: Theme.serif;
-                font-size: root.title-size;
-                font-weight: 600;
-                color: #fffaf0;
-                wrap: word-wrap;
-                overflow: elide;
-                min-height: 0px; // long titles give way to the author
-                vertical-stretch: 1;
-            }
+        // No cover: cloth, a stamped frame, the title and the author.
+        if !root.book.has-cover: Rectangle {
+            background: @linear-gradient(115deg, #ffffff2b 0%, #ffffff08 38%, #00000000 60%, #0000002e 100%);
             Rectangle {
-                height: 1px;
-                width: 32px;
-                background: #fffaf088;
+                property <length> inset: max(6px, root.width * 0.065);
+                x: self.inset + 3px; // clear of the spine
+                y: self.inset;
+                width: parent.width - 2 * self.inset - 3px;
+                height: parent.height - 2 * self.inset;
+                border-width: 1.5px;
+                border-radius: 3px;
+                border-color: #fff3d680;
+                Rectangle {
+                    x: 4px;
+                    y: 4px;
+                    width: parent.width - 8px;
+                    height: parent.height - 8px;
+                    border-width: 1px;
+                    border-radius: 1px;
+                    border-color: #fff3d633;
+                }
             }
-            Text {
-                text: root.book.author == "" ? root.book.format == "pdf" ? "PDF" : "" : root.book.author;
-                font-family: Theme.serif;
-                font-size: root.title-size * 0.72;
-                color: #fffaf0cc;
-                wrap: word-wrap;
-                overflow: elide;
-                height: root.title-size * 2.2;
+            VerticalLayout {
+                padding: root.width * 0.1;
+                padding-left: root.width * 0.1 + 3px;
+                padding-top: root.height * 0.17;
+                padding-bottom: root.height * 0.11;
+                spacing: root.title-size * 0.6;
+                Text {
+                    text: root.book.title;
+                    font-family: Theme.serif;
+                    font-size: root.title-size;
+                    font-weight: 600;
+                    color: #fffaf0;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    min-height: 0px; // long titles give way to the author
+                    vertical-stretch: 1;
+                }
+                Rectangle {
+                    height: 1px;
+                    Rectangle {
+                        width: root.width * 0.16;
+                        background: #fffaf080;
+                    }
+                }
+                Text {
+                    text: root.book.author == "" ? root.book.format == "pdf" ? "PDF" : "" : root.book.author;
+                    font-family: Theme.serif;
+                    font-size: root.title-size * 0.7;
+                    color: #fffaf0cc;
+                    horizontal-alignment: center;
+                    vertical-alignment: top;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    height: root.title-size * 2;
+                }
             }
         }
 
@@ -180,6 +218,9 @@ export component BookCard inherits Rectangle {
         ? min(max-cover-height, cover-width * book.cover.height / book.cover.width)
         : max-cover-height;
 
+    accessible-role: button;
+    accessible-label: BookName.of(root.book);
+    accessible-action-default => { root.launch(); }
     width: cover-width;
     height: max-cover-height + 56px;
 
@@ -194,7 +235,7 @@ export component BookCard inherits Rectangle {
         animate y { duration: Theme.fast; easing: ease-out; }
         width: root.cover-width;
         height: root.cover-height;
-        title-size: root.cover-width / 9.5;
+        title-size: root.cover-width / 10.5;
     }
     // Drawn on the cover, not around it: the grid clips at its left edge.
     Rectangle {
@@ -286,17 +327,28 @@ export component HeroCard inherits Rectangle {
 
     property <float> aspect: book.has-cover && book.cover.width > 0 ? book.cover.width / book.cover.height : 0.667;
 
-    height: 272px;
+    accessible-role: button;
+    accessible-label: "Continue " + BookName.of(root.book);
+    accessible-action-default => { root.launch(false); }
+    property <bool> small: root.width < 620px;
+    height: root.small ? 204px : 272px;
     border-radius: Theme.radius-large;
     background: Theme.surface;
     animate background { duration: Theme.normal; }
 
-    // A wash of the cover's own colour.
+    // The book's own colour, deep enough for white text on any cover.
+    property <color> deep: Theme.contrast ? #000000 : root.book.tint.mix(#14141a, 0.62);
+    property <color> deeper: Theme.contrast ? #000000 : root.book.tint.mix(#0c0c12, 0.26);
+    border-width: Theme.contrast ? 1px : 0px;
+    border-color: Theme.separator;
+    drop-shadow-blur: 24px;
+    drop-shadow-offset-y: 8px;
+    drop-shadow-color: Theme.dark ? #00000000 : root.deeper.with-alpha(touch.has-hover ? 0.42 : 0.28);
+    animate drop-shadow-color { duration: Theme.normal; }
+
     Rectangle {
         border-radius: root.border-radius;
-        background: @linear-gradient(100deg, root.book.tint.with-alpha(0.42) 0%, root.book.tint.with-alpha(0.06) 75%);
-        opacity: touch.has-hover ? 1 : 0.8;
-        animate opacity { duration: Theme.normal; easing: ease-out; }
+        background: @linear-gradient(125deg, root.deep 0%, root.deeper 100%);
     }
 
     cover := BookCover {
@@ -304,54 +356,54 @@ export component HeroCard inherits Rectangle {
         lifted: true;
         main: true;
         page-active: root.page-active;
-        x: 30px;
+        x: root.small ? 22px : 30px;
         y: (root.height - self.height) / 2 - (touch.has-hover || ring.has-focus ? 4px : 0px);
         animate y { duration: Theme.normal; easing: ease-out; }
-        height: min(212px, 180px / root.aspect);
+        height: root.small ? min(160px, 130px / root.aspect) : min(212px, 180px / root.aspect);
         width: self.height * root.aspect;
-        title-size: self.width / 9.5;
+        title-size: self.width / 10.5;
     }
 
     VerticalLayout {
-        x: cover.x + cover.width + 32px;
-        width: root.width - self.x - 32px;
+        x: cover.x + cover.width + (root.small ? 22px : 32px);
+        width: root.width - self.x - (root.small ? 20px : 32px);
         height: root.height;
         alignment: center;
         Text {
             text: root.book.title;
             font-family: Theme.serif;
-            font-size: 28px;
+            font-size: root.small ? 21px : 28px;
             font-weight: 700;
             letter-spacing: -0.3px;
-            color: Theme.text;
+            color: #ffffff;
             wrap: word-wrap;
             overflow: elide;
             min-height: 0px;
-            max-height: 90px; // two lines
+            max-height: root.small ? 60px : 90px; // two lines
         }
         Rectangle { height: 6px; }
         Text {
             text: root.book.author == "" ? root.book.format == "pdf" ? "PDF" : "Unknown author" : root.book.author;
             font-size: 14px;
-            color: Theme.text-secondary;
+            color: #ffffffb8;
             overflow: elide;
         }
-        Rectangle { height: 22px; }
+        Rectangle { height: root.small ? 13px : 22px; }
         HorizontalLayout {
             alignment: start;
             spacing: 12px;
             VerticalLayout {
                 alignment: center;
                 Rectangle {
-                    width: min(260px, root.width * 0.35);
+                    width: root.small ? root.width * 0.26 : min(260px, root.width * 0.35);
                     height: 5px;
                     border-radius: 2.5px;
-                    background: Theme.text.with-alpha(0.14);
+                    background: #ffffff38;
                     Rectangle {
                         x: 0;
                         width: max(parent.height, parent.width * min(1, root.book.progress));
                         border-radius: parent.border-radius;
-                        background: Theme.accent;
+                        background: Theme.contrast ? Theme.accent : #ffffff;
                         animate width { duration: Theme.normal; easing: ease-out; }
                     }
                 }
@@ -359,18 +411,17 @@ export component HeroCard inherits Rectangle {
             Text {
                 text: root.book.progress < 0.005 ? "Just started" : Math.round(root.book.progress * 100) + "% read";
                 font-size: 13px;
-                color: Theme.text-secondary;
+                color: #ffffffb8;
                 vertical-alignment: center;
             }
         }
-        Rectangle { height: 22px; }
+        Rectangle { height: root.small ? 13px : 22px; }
         HorizontalLayout {
             alignment: start;
             Rectangle {
                 height: 36px;
                 border-radius: 18px;
-                background: touch.pressed ? Theme.accent.darker(0.25)
-                    : touch.has-hover ? Theme.accent.darker(0.1) : Theme.accent;
+                background: Theme.contrast ? Theme.accent : touch.pressed ? #ffffffd0 : #ffffff;
                 animate background { duration: Theme.fast; easing: ease-out; }
                 HorizontalLayout {
                     padding-left: 20px;
@@ -379,7 +430,7 @@ export component HeroCard inherits Rectangle {
                         text: "Continue";
                         font-size: 14px;
                         font-weight: 600;
-                        color: Theme.on-accent;
+                        color: Theme.contrast ? Theme.on-accent : root.deeper;
                         vertical-alignment: center;
                     }
                 }
@@ -406,7 +457,8 @@ export component HeroCard inherits Rectangle {
 // A wrapping, scrolling grid of books.
 export component BookGrid inherits Flickable {
     in property <[BookItem]> books;
-    in property <length> card-width: 150px;
+    // The least a cover may be wide; covers grow until the rows are full.
+    in property <length> min-card: Theme.compact ? 128px : 150px;
     in property <bool> page-active;
     // Bump to focus the current book, or the first one.
     in property <int> focus-request;
@@ -421,10 +473,13 @@ export component BookGrid inherits Flickable {
     property <int> enter-tick;
     property <int> at: max(0, min(current, books.length - 1));
 
-    property <length> gap-x: 32px;
+    // The scroll bar runs beside the covers, not over them.
+    property <length> inner: self.width - 14px;
+    property <length> card-width: (inner - (columns - 1) * gap-x) / columns;
+    property <length> gap-x: Theme.compact ? 22px : 32px;
     property <length> gap-y: 28px;
     property <length> card-height: card-width * 1.5 + 56px;
-    property <int> columns: max(1, Math.floor((self.width + gap-x) / (card-width + gap-x)));
+    property <int> columns: max(2, Math.floor((inner + gap-x) / (min-card + gap-x)));
     property <int> rows: Math.ceil(books.length / columns);
     property <int> page-rows: max(1, Math.floor(self.height / (card-height + gap-y)));
 
@@ -450,6 +505,10 @@ export component BookGrid inherits Flickable {
     animate viewport-y { duration: Theme.normal; easing: ease-out; }
 
     keys := FocusScope {
+        accessible-role: list-item;
+        accessible-label: root.books.length == 0 ? "" : BookName.of(root.books[root.at]);
+        accessible-item-index: root.at;
+        accessible-action-default => { root.enter-tick += 1; }
         // Pinned to the visible part: focus is lost on anything off screen.
         x: -root.viewport-x;
         y: -root.viewport-y;
@@ -578,6 +637,10 @@ export component BookRow inherits Flickable {
     animate viewport-x { duration: Theme.normal; easing: ease-out; }
 
     keys := FocusScope {
+        accessible-role: list-item;
+        accessible-label: root.books.length == 0 ? "" : BookName.of(root.books[root.at]);
+        accessible-item-index: root.at;
+        accessible-action-default => { root.enter-tick += 1; }
         x: -root.viewport-x;
         y: -root.viewport-y;
         width: root.width;
