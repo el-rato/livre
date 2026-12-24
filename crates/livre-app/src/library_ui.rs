@@ -14,12 +14,12 @@ use livre_core::{
 };
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel, Weak};
 
-use crate::{AppWindow, BookItem, HighlightRow};
+use crate::{AppWindow, BookItem, CoverArt, HighlightRow};
 
 pub struct LibraryUi {
     lib: Library,
     paths: AppPaths,
-    /// Loaded covers with their average colour.
+    /// Loaded covers with their main colour.
     covers: HashMap<PathBuf, (Image, slint::Color)>,
     watcher: Option<FolderWatcher>,
 }
@@ -31,6 +31,7 @@ pub fn install(
     paths: &AppPaths,
     reader: crate::reader::Shared,
 ) -> anyhow::Result<Shared> {
+    install_cover_art(ui);
     let state: Shared = Rc::new(RefCell::new(LibraryUi {
         lib: Library::open(paths)?,
         paths: paths.clone(),
@@ -175,7 +176,7 @@ impl LibraryUi {
         }
         match Image::load_from_path(path) {
             Ok(img) => {
-                let tint = average_colour(&img).unwrap_or_default();
+                let tint = main_colour(&img).unwrap_or_default();
                 let cover = (img, tint);
                 self.covers.insert(path.to_path_buf(), cover.clone());
                 Some(cover)
@@ -331,20 +332,48 @@ fn highlight_rows(books: &[(Book, Vec<livre_core::Annotation>)]) -> (Vec<Highlig
 }
 
 /// The average colour of a cover, from a coarse grid of its pixels.
-fn average_colour(img: &Image) -> Option<slint::Color> {
+fn main_colour(img: &Image) -> Option<slint::Color> {
     let pixels = img.to_rgba8()?;
-    let width = pixels.width() as usize;
-    let (mut sum, mut n) = ([0u64; 3], 0u64);
-    for row in pixels.as_slice().chunks(width.max(1)).step_by(8) {
-        for p in row.iter().step_by(8) {
-            sum[0] += u64::from(p.r);
-            sum[1] += u64::from(p.g);
-            sum[2] += u64::from(p.b);
-            n += 1;
-        }
-    }
-    let mean = |i: usize| sum[i].checked_div(n).map(|v| v as u8);
-    Some(slint::Color::from_rgb_u8(mean(0)?, mean(1)?, mean(2)?))
+    let [r, g, b] = livre_render::main_colour(pixels.as_bytes())?;
+    Some(slint::Color::from_rgb_u8(r, g, b))
+}
+
+/// `cover` made to fill `width` × `height` screen pixels. `None`: it is no
+/// larger than that.
+fn shrink_cover(cover: &Image, width: u32, height: u32) -> Option<Image> {
+    let px = cover.to_rgba8()?;
+    let small =
+        livre_render::shrink_to_fill(px.as_bytes(), px.width(), px.height(), width, height)?;
+    Some(Image::from_rgba8(
+        slint::SharedPixelBuffer::clone_from_slice(&small, width, height),
+    ))
+}
+
+/// Answer the covers' requests for a picture of their own size.
+fn install_cover_art(ui: &AppWindow) {
+    /// Sizes kept; resizing the window asks for many that are never used again.
+    const KEEP: usize = 300;
+    let made: RefCell<HashMap<(PathBuf, i32, i32), Image>> = RefCell::default();
+    ui.global::<CoverArt>()
+        .on_sized(move |cover, width, height| {
+            let Some(path) = cover.path().map(Path::to_path_buf) else {
+                return cover;
+            };
+            let key = (path, width, height);
+            if let Some(small) = made.borrow().get(&key) {
+                return small.clone();
+            }
+            let started = std::time::Instant::now();
+            let size = |n: i32| u32::try_from(n).unwrap_or(0);
+            let small = shrink_cover(&cover, size(width), size(height)).unwrap_or(cover);
+            tracing::debug!(width, height, elapsed = ?started.elapsed(), "cover shrunk");
+            let mut made = made.borrow_mut();
+            if made.len() >= KEEP {
+                made.clear();
+            }
+            made.insert(key, small.clone());
+            small
+        });
 }
 
 /// Book-cloth colours for generated covers, picked by content hash so a book
@@ -622,19 +651,6 @@ mod tests {
     }
 
     #[test]
-    fn average_colour_of_a_cover() {
-        use slint::{Rgba8Pixel, SharedPixelBuffer};
-        let mut px = SharedPixelBuffer::<Rgba8Pixel>::new(16, 16);
-        for (i, p) in px.make_mut_slice().iter_mut().enumerate() {
-            let v = if i % 16 < 8 { 0 } else { 200 };
-            *p = Rgba8Pixel::new(v, 50, 10, 255);
-        }
-        let colour = average_colour(&Image::from_rgba8(px)).unwrap();
-        assert_eq!(colour, slint::Color::from_rgb_u8(100, 50, 10));
-        assert!(average_colour(&Image::default()).is_none());
-    }
-
-    #[test]
     fn tally_messages() {
         let t = Tally {
             added: 3,
@@ -649,5 +665,21 @@ mod tests {
             failed: 2,
         };
         assert_eq!(t.message(), "Added 1 book · 2 couldn't be added");
+    }
+
+    #[test]
+    fn shrinks_covers_smoothly() {
+        // One-pixel stripes: skipping pixels gives black or white, averaging grey.
+        let mut px = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(480, 640);
+        for (i, p) in px.make_mut_slice().iter_mut().enumerate() {
+            let v = if i % 2 == 0 { 0 } else { 255 };
+            *p = slint::Rgba8Pixel::new(v, v, v, 255);
+        }
+        let cover = Image::from_rgba8(px);
+        let small = shrink_cover(&cover, 120, 150).unwrap().to_rgba8().unwrap();
+        assert_eq!((small.width(), small.height()), (120, 150));
+        assert!(small.as_slice().iter().all(|p| (100..156).contains(&p.r)));
+        assert!(shrink_cover(&cover, 480, 640).is_none());
+        assert!(shrink_cover(&cover, 0, 0).is_none());
     }
 }

@@ -112,6 +112,18 @@ pub fn open(ui: &AppWindow, text: &str, book: &Book) {
     state.set_open(true);
 }
 
+/// "Austen, Jane" as "Jane Austen". Several names stay as they are.
+fn first_name_first(author: &str) -> String {
+    match author.split_once(", ") {
+        Some((last, first))
+            if !first.contains([',', ';', '&']) && !last.contains(' ') && !first.is_empty() =>
+        {
+            format!("{first} {last}")
+        }
+        _ => author.to_string(),
+    }
+}
+
 fn job(ui: &AppWindow, then: Then) -> Job {
     let state = ui.global::<QuoteState>();
     let index = |i: i32| i.max(0) as usize;
@@ -121,7 +133,7 @@ fn job(ui: &AppWindow, then: Then) -> Job {
         Job {
             quote: Quote {
                 text: state.get_text().into(),
-                author: named(&subject.author),
+                author: named(&first_name_first(&subject.author)),
                 title: named(&subject.title),
             },
             style: QuoteStyle {
@@ -461,6 +473,17 @@ pub fn install(ui: &AppWindow, paths: &AppPaths) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn authors_read_naturally() {
+        assert_eq!(first_name_first("Kleppmann, Martin"), "Martin Kleppmann");
+        assert_eq!(first_name_first("Jane Austen"), "Jane Austen");
+        assert_eq!(first_name_first("Ann Leckie, Bo Lee"), "Ann Leckie, Bo Lee");
+        assert_eq!(
+            first_name_first("Gamma, Helm, Johnson"),
+            "Gamma, Helm, Johnson"
+        );
+    }
 
     #[test]
     fn page_breaks_and_outer_quotes_go() {

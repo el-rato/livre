@@ -31,6 +31,18 @@ export global CoverZoom {
     in-out property <length> window-height;
 }
 
+// Covers shrunk to the size they are shown at, in screen pixels. The renderer
+// skips pixels when it shrinks a picture a lot, which makes covers jagged.
+export global CoverArt {
+    pure callback sized(image, int, int) -> image;
+    // Whole screen pixels (`pixel` is always 1phx, unknown in a global): a cover between two of them would be blurred.
+    public pure function snap(size: length, pixel: length) -> length {
+        Math.round(size / pixel) * pixel
+    }
+    // Without an answer (the previewer), the cover as it is.
+    sized(cover, width, height) => { cover }
+}
+
 // How a screen reader names a book.
 export global BookName {
     public pure function of(book: BookItem) -> string {
@@ -100,7 +112,7 @@ export component BookCover inherits Rectangle {
         if root.book.has-cover: Image {
             width: parent.width;
             height: parent.height;
-            source: root.book.cover;
+            source: CoverArt.sized(root.book.cover, Math.round(root.width / 1phx), Math.round(root.height / 1phx));
             image-fit: cover;
         }
 
@@ -213,9 +225,9 @@ export component BookCard inherits Rectangle {
         }
     }
 
-    property <length> max-cover-height: cover-width * 1.5;
+    property <length> max-cover-height: CoverArt.snap(cover-width * 1.5, 1phx);
     property <length> cover-height: book.has-cover && book.cover.width > 0
-        ? min(max-cover-height, cover-width * book.cover.height / book.cover.width)
+        ? CoverArt.snap(min(max-cover-height, cover-width * book.cover.height / book.cover.width), 1phx)
         : max-cover-height;
 
     accessible-role: button;
@@ -357,10 +369,10 @@ export component HeroCard inherits Rectangle {
         main: true;
         page-active: root.page-active;
         x: root.small ? 22px : 30px;
-        y: (root.height - self.height) / 2 - (touch.has-hover || ring.has-focus ? 4px : 0px);
+        y: CoverArt.snap((root.height - self.height) / 2, 1phx) - (touch.has-hover || ring.has-focus ? 4px : 0px);
         animate y { duration: Theme.normal; easing: ease-out; }
-        height: root.small ? min(160px, 130px / root.aspect) : min(212px, 180px / root.aspect);
-        width: self.height * root.aspect;
+        height: CoverArt.snap(root.small ? min(160px, 130px / root.aspect) : min(212px, 180px / root.aspect), 1phx);
+        width: CoverArt.snap(self.height * root.aspect, 1phx);
         title-size: self.width / 10.5;
     }
 
@@ -580,9 +592,9 @@ export component BookGrid inherits Flickable {
         focused: keys.has-focus && i == root.at;
         enter-tick: root.enter-tick;
         page-active: root.page-active;
-        cover-width: root.card-width;
-        x: Math.mod(i, root.columns) * (root.card-width + root.gap-x);
-        y: 8px + Math.floor(i / root.columns) * (root.card-height + root.gap-y);
+        cover-width: CoverArt.snap(root.card-width, 1phx);
+        x: CoverArt.snap(Math.mod(i, root.columns) * (root.card-width + root.gap-x), 1phx);
+        y: CoverArt.snap(8px + Math.floor(i / root.columns) * (root.card-height + root.gap-y), 1phx);
         open(id) => {
             KeyNav.opened-by-key = keys.has-focus;
             root.current = i;
@@ -700,8 +712,8 @@ export component BookRow inherits Flickable {
         focused: keys.has-focus && i == root.at;
         enter-tick: root.enter-tick;
         page-active: root.page-active;
-        cover-width: root.card-width;
-        x: i * (root.card-width + root.gap);
+        cover-width: CoverArt.snap(root.card-width, 1phx);
+        x: CoverArt.snap(i * (root.card-width + root.gap), 1phx);
         y: 8px;
         open(id) => {
             KeyNav.opened-by-key = keys.has-focus;

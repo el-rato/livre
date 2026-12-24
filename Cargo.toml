@@ -4,7 +4,7 @@ members = ["crates/*"]
 default-members = ["crates/livre-app"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 rust-version = "1.96"
 license = "MIT OR Apache-2.0"
@@ -87,7 +87,13 @@ opt-level = 3
 [profile.dev.package.livre-pdf]
 opt-level = 3
 
+# No LTO: it would optimise every crate again at the app's level.
 [profile.release]
-lto = "thin"
 codegen-units = 1
 strip = true
+
+# The window code Slint generates has functions so large that full optimisation
+# took over an hour on them. Layout and drawing are in other crates.
+[profile.release.package.livre-app]
+opt-level = 1
+codegen-units = 16
