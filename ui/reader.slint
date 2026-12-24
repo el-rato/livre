@@ -291,6 +291,8 @@ export global ReaderState {
     in-out property <bool> curling;
 
     in-out property <bool> controls;
+    // Locked in: full screen, only the page. The mouse brings nothing up.
+    in-out property <bool> locked-in;
     in-out property <length> window-width;
     // Controls under the pointer: the bars stay while there are any.
     in-out property <int> hovered;
@@ -356,6 +358,7 @@ export global ReaderState {
     callback close();
     callback turn(int);
     callback activity();
+    callback lock-in(bool);
     callback toc-selected(int);
     callback scrub(float);
     callback set-theme(int);
@@ -986,6 +989,10 @@ export component ReaderView inherits Rectangle {
     // The page's corner in the window (pages are centred, snapped to pixels).
     property <length> page-left: round((root.width - ReaderState.page-width) / 2 / 1phx) * 1phx;
     property <length> page-top: round((root.height - ReaderState.page-height) / 2 / 1phx) * 1phx;
+    // The top bar and scrubber are up.
+    property <bool> bars: ReaderState.controls && !ReaderState.locked-in;
+    // Side panels start under the top bar.
+    property <length> panel-top: ReaderState.locked-in ? 0px : 52px;
     // Text can be selected (not on printed PDF pages).
     property <bool> can-select: !ReaderState.is-pdf && !ReaderState.scroll-mode;
     // On the text, with some slack: from the first line's start to the last
@@ -1002,7 +1009,7 @@ export component ReaderView inherits Rectangle {
             ReaderState.turn(-1);
         } else if (x > root.width * 0.75) {
             ReaderState.turn(1);
-        } else {
+        } else if (!ReaderState.locked-in) {
             ReaderState.controls = !ReaderState.controls;
         }
     }
@@ -1034,6 +1041,10 @@ export component ReaderView inherits Rectangle {
         key-pressed(event) => {
             if (event.modifiers.control && (event.text == "f" || event.text == "F") && !ReaderState.is-pdf) {
                 ReaderState.panel = 4;
+                return accept;
+            }
+            if (event.text == Key.F11) {
+                ReaderState.lock-in(!ReaderState.locked-in);
                 return accept;
             }
             if (event.text == Key.F3 && ReaderState.search-rows.length > 0) {
@@ -1164,6 +1175,8 @@ export component ReaderView inherits Rectangle {
                     ReaderState.panel = 0;
                 } else if (ReaderState.search-rows.length > 0) {
                     ReaderState.close-search();
+                } else if (ReaderState.locked-in) {
+                    ReaderState.lock-in(false);
                 } else {
                     ReaderState.close();
                 }
@@ -1398,7 +1411,9 @@ export component ReaderView inherits Rectangle {
             }
             clicked => {
                 ReaderState.panel = 0;
-                ReaderState.controls = !ReaderState.controls;
+                if (!ReaderState.locked-in) {
+                    ReaderState.controls = !ReaderState.controls;
+                }
             }
             scroll-event(event) => {
                 if (event.modifiers.control) {
@@ -1433,7 +1448,7 @@ export component ReaderView inherits Rectangle {
         text: ReaderState.page-label == "" ? ReaderState.chapter-title : ReaderState.page-label + "   ·   " + ReaderState.page-hint;
         font-size: 12px;
         color: ReaderState.colors.muted;
-        opacity: ReaderState.controls || ReaderState.scroll-mode ? 0 : 0.85;
+        opacity: root.bars || ReaderState.scroll-mode || ReaderState.locked-in ? 0 : 0.85;
         animate opacity { duration: Theme.normal; }
         x: (root.width - self.width) / 2;
         y: root.height - 30px;
@@ -1441,11 +1456,11 @@ export component ReaderView inherits Rectangle {
 
     // Top bar.
     Rectangle {
-        y: ReaderState.controls ? 0px : -8px;
+        y: root.bars ? 0px : -8px;
         height: 52px;
         width: root.width;
         background: ReaderState.colors.page.with-alpha(0.94);
-        opacity: ReaderState.controls || ReaderState.panel != 0 ? 1 : 0;
+        opacity: root.bars || (ReaderState.panel != 0 && !ReaderState.locked-in) ? 1 : 0;
         visible: self.opacity > 0;
         animate opacity, y { duration: 200ms; easing: ease-out; }
 
@@ -1554,6 +1569,13 @@ export component ReaderView inherits Rectangle {
                     active: ReaderState.panel == 2;
                     clicked => { ReaderState.panel = ReaderState.panel == 2 ? 0 : 2; }
                 }
+                IconButton {
+                    y: 9px;
+                    icon: Icons.lock-in;
+                    tip: "Locked in   F11";
+                    colors: ReaderState.colors;
+                    clicked => { ReaderState.lock-in(true); }
+                }
             }
         }
         Rectangle {
@@ -1566,11 +1588,11 @@ export component ReaderView inherits Rectangle {
     // Bottom bar: scrubber.
     Rectangle {
         property <float> shown: root.scrub-preview >= 0 ? root.scrub-preview : ReaderState.progress;
-        y: root.height - self.height + (ReaderState.controls ? 0px : 8px);
+        y: root.height - self.height + (root.bars ? 0px : 8px);
         height: 64px;
         width: root.width;
         background: ReaderState.colors.page.with-alpha(0.94);
-        opacity: ReaderState.controls ? 1 : 0;
+        opacity: root.bars ? 1 : 0;
         visible: self.opacity > 0;
         animate opacity, y { duration: 200ms; easing: ease-out; }
 
@@ -1640,9 +1662,9 @@ export component ReaderView inherits Rectangle {
         property <length> cell-w: 150px;
         property <length> cell-h: 226px;
         property <int> cols: max(1, floor((self.width - 32px) / self.cell-w));
-        y: 52px;
+        y: root.panel-top;
         width: root.width;
-        height: root.height - 52px;
+        height: root.height - root.panel-top;
         background: ReaderState.colors.panel;
         TouchArea { }
         Flickable {
@@ -1695,9 +1717,9 @@ export component ReaderView inherits Rectangle {
     // Contents panel.
     Rectangle {
         x: ReaderState.panel == 1 ? 0px : -self.width - 20px;
-        y: 52px;
+        y: root.panel-top;
         width: min(360px, root.width * 0.8);
-        height: root.height - 52px;
+        height: root.height - root.panel-top;
         background: ReaderState.colors.panel;
         drop-shadow-blur: 24px;
         drop-shadow-color: #00000030;
@@ -1772,7 +1794,7 @@ export component ReaderView inherits Rectangle {
     // Aa panel.
     Rectangle {
         x: root.width - self.width - 14px;
-        y: ReaderState.panel == 2 ? 60px : 52px;
+        y: root.panel-top + (ReaderState.panel == 2 ? 8px : 0px);
         width: 320px;
         // Never taller than the window: the rest scrolls.
         height: min(aa.preferred-height, root.height - 60px - 14px);
@@ -2217,7 +2239,7 @@ export component ReaderView inherits Rectangle {
         width: player-row.preferred-width;
         height: 46px;
         x: (root.width - self.width) / 2;
-        y: root.height - self.height - (ReaderState.controls ? 76px : 44px) + (ReaderState.speaking ? 0px : 16px);
+        y: root.height - self.height - (root.bars ? 76px : 44px) + (ReaderState.speaking ? 0px : 16px);
         border-radius: 23px;
         background: ReaderState.colors.panel;
         border-width: 1px;
@@ -2298,9 +2320,9 @@ export component ReaderView inherits Rectangle {
     Rectangle {
         x: ReaderState.panel == 4 ? root.width - self.width : root.width + 20px;
         visible: self.x < root.width;
-        y: 52px;
+        y: root.panel-top;
         width: min(380px, root.width * 0.8);
-        height: root.height - 52px;
+        height: root.height - root.panel-top;
         background: ReaderState.colors.panel;
         drop-shadow-blur: 24px;
         drop-shadow-color: #00000030;

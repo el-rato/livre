@@ -1072,6 +1072,8 @@ pub fn install(ui: &AppWindow, paths: &AppPaths) -> Shared {
     state.on_activity(move || r.borrow_mut().activity());
     let r = reader.clone();
     state.on_close(move || r.borrow_mut().close());
+    let weak = ui.as_weak();
+    state.on_lock_in(move |on| lock_in(&weak, on));
     let r = reader.clone();
     state.on_toc_selected(move |i| r.borrow().send(Cmd::Toc(i as usize)));
     let r = reader.clone();
@@ -1308,6 +1310,29 @@ fn open_pdf(
     Ok((Box::new(source), title, toc, true))
 }
 
+/// Locked in: the book fills the screen and the mouse brings nothing up.
+/// Runs on the next tick, because resizing the window calls back into the reader.
+fn lock_in(weak: &slint::Weak<AppWindow>, on: bool) {
+    thread_local! {
+        /// The window was full screen already, so leaving keeps it that way.
+        static WAS_FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    let _ = weak.upgrade_in_event_loop(move |ui| {
+        let state = ui.global::<ReaderState>();
+        if state.get_locked_in() == on || (on && !ui.get_reader_open()) {
+            return;
+        }
+        if on {
+            WAS_FULL.set(ui.window().is_fullscreen());
+            state.set_panel(0);
+            ui.invoke_show_toast("Locked in. Press Esc to leave.".into());
+        }
+        state.set_controls(false);
+        state.set_locked_in(on);
+        ui.window().set_fullscreen(on || WAS_FULL.get());
+    });
+}
+
 impl Reader {
     /// Open a book in the reader.
     pub fn open(this: &Shared, book: &Book) {
@@ -1490,6 +1515,7 @@ impl Reader {
             Msg::Failed(text) => {
                 me.session = None;
                 me.end_reading();
+                lock_in(&ui.as_weak(), false);
                 ui.set_reader_open(false);
                 ui.invoke_refresh_requested();
                 ui.invoke_show_toast(text.into());
@@ -1915,6 +1941,9 @@ impl Reader {
             return;
         };
         let state = ui.global::<ReaderState>();
+        if state.get_locked_in() {
+            return;
+        }
         if !state.get_controls() {
             state.set_controls(true);
         }
@@ -1947,6 +1976,7 @@ impl Reader {
         self.end_scroll();
         self.reset_curl();
         self.hide_timer.stop();
+        lock_in(&self.weak, false);
         if let Some(ui) = self.weak.upgrade() {
             ui.set_reader_open(false);
             ui.global::<ReaderState>().set_panel(0);
