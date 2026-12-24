@@ -2,7 +2,7 @@
 //!
 //! The newest GitHub release is looked up at start (if the reader left that
 //! on) or on request. Nothing is downloaded until they ask. The download must
-//! match the SHA-256 GitHub lists for it; then it takes the place of the
+//! match the SHA-256 published with the release; then it takes the place of the
 //! running program, and the next start (or "Restart") is the new version.
 
 use std::cmp::Ordering;
@@ -19,8 +19,9 @@ use slint::{ComponentHandle, Weak};
 
 use crate::{AppWindow, SystemState, UpdateStep};
 
-const LATEST: &str = "https://api.github.com/repos/el-rato/livre/releases/latest";
-const DOWNLOADS: &str = "https://github.com/el-rato/livre/releases/download/";
+/// The release pages. Not api.github.com: that one answers only 60 times an
+/// hour for everyone behind the same internet address.
+const RELEASES: &str = "https://github.com/el-rato/livre/releases";
 const PAGE: &str = "https://github.com/el-rato/livre/releases/latest";
 /// No release comes near this; anything larger is not ours.
 const MAX_SIZE: u64 = 400 * 1024 * 1024;
@@ -47,7 +48,6 @@ struct Release {
     version: String,
     url: String,
     sha256: String,
-    size: u64,
 }
 
 /// Debug builds only: another server to update from, for testing.
@@ -74,36 +74,23 @@ fn is_newer(candidate: &str, current: &str) -> bool {
     }
 }
 
-/// Read GitHub's description of a release. `downloads` is where its files
-/// have to come from.
-fn read_release(json: &str, package: &str, downloads: &str) -> Result<Release, String> {
-    let odd = || "GitHub's answer made no sense. Try again later.".to_string();
-    let json: serde_json::Value = serde_json::from_str(json).map_err(|_| odd())?;
-    let tag = json["tag_name"].as_str().ok_or_else(odd)?;
-    let version = tag.strip_prefix('v').unwrap_or(tag).to_string();
-    let missing = || format!("Livre {version} has no download for this computer yet.");
-    let asset = json["assets"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|a| a["name"].as_str().is_some_and(|n| n.ends_with(package)))
-        .ok_or_else(missing)?;
-    let url = asset["browser_download_url"].as_str().ok_or_else(odd)?;
-    let sha256 = asset["digest"]
-        .as_str()
-        .and_then(|d| d.strip_prefix("sha256:"))
-        .filter(|d| d.len() == 64)
-        .ok_or("This release can't be checked for damage, so it wasn't used.")?;
-    let size = asset["size"].as_u64().ok_or_else(odd)?;
-    if !url.starts_with(downloads) || size == 0 || size > MAX_SIZE {
-        return Err(odd());
-    }
-    Ok(Release {
-        url: url.to_string(),
-        sha256: sha256.to_lowercase(),
-        size,
-        version,
-    })
+/// Find this computer's download in a release's `SHA256SUMS.txt`, whose lines
+/// read `<sha256>  Livre-v1.2.3-<package>`.
+fn read_release(sums: &str, package: &str, releases: &str) -> Result<Release, String> {
+    sums.lines()
+        .find_map(|line| {
+            let (sha256, name) = line.split_once(' ')?;
+            let name = name.trim_start_matches([' ', '*']).trim_end();
+            let version = name.strip_prefix("Livre-v")?.strip_suffix(package)?;
+            parse_version(version)?;
+            let hex = sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit());
+            hex.then(|| Release {
+                url: format!("{releases}/download/v{version}/{name}"),
+                sha256: sha256.to_lowercase(),
+                version: version.to_string(),
+            })
+        })
+        .ok_or_else(|| "The newest Livre has no download for this computer yet.".to_string())
 }
 
 fn agent() -> ureq::Agent {
@@ -118,7 +105,7 @@ fn agent() -> ureq::Agent {
 fn offline(err: ureq::Error) -> String {
     tracing::warn!(%err, "update request failed");
     match err {
-        ureq::Error::Status(403 | 429, _) => "GitHub is busy. Try again in an hour.".into(),
+        ureq::Error::Status(403 | 429, _) => "GitHub is busy. Try again in a few minutes.".into(),
         ureq::Error::Status(404, _) => "There is no release to download yet.".into(),
         ureq::Error::Status(code, _) => format!("GitHub answered with an error ({code})."),
         ureq::Error::Transport(_) => "Couldn't reach GitHub. Are you online?".into(),
@@ -128,22 +115,23 @@ fn offline(err: ureq::Error) -> String {
 fn latest() -> Result<Release, String> {
     let package = PACKAGE.ok_or("There are no downloads for this kind of computer.")?;
     let server = test_server();
-    let url = server.as_ref().map(|s| format!("{s}/latest"));
-    let text = agent()
-        .get(url.as_deref().unwrap_or(LATEST))
-        .set("Accept", "application/vnd.github+json")
+    let releases = server.as_deref().unwrap_or(RELEASES);
+    let sums = agent()
+        .get(&format!("{releases}/latest/download/SHA256SUMS.txt"))
         .call()
         .map_err(offline)?
         .into_string()
         .map_err(|_| "The connection broke off. Try again.".to_string())?;
-    read_release(&text, package, server.as_deref().unwrap_or(DOWNLOADS))
+    read_release(&sums, package, releases)
 }
 
 /// Copy `from` to `to`, failing unless it is exactly the promised file.
+/// `size` is what the server says it will send.
 fn save_checked(
     from: &mut dyn Read,
     to: &Path,
     release: &Release,
+    size: u64,
     progress: &dyn Fn(f32),
 ) -> Result<(), String> {
     let mut file = File::create(to).map_err(|err| cannot_write(to, &err))?;
@@ -158,13 +146,13 @@ fn save_checked(
             break;
         }
         done += n as u64;
-        if done > release.size {
+        if done > size {
             break;
         }
         hash.update(&buf[..n]);
         file.write_all(&buf[..n])
             .map_err(|err| cannot_write(to, &err))?;
-        let part = done as f32 / release.size as f32;
+        let part = done as f32 / size as f32;
         if part - shown >= 0.01 {
             shown = part;
             progress(part);
@@ -172,7 +160,7 @@ fn save_checked(
     }
     file.sync_all().map_err(|err| cannot_write(to, &err))?;
     let sum: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    if done != release.size || sum != release.sha256 {
+    if sum != release.sha256 {
         return Err("The download arrived damaged, so it wasn't used. Try again.".into());
     }
     Ok(())
@@ -241,7 +229,12 @@ fn download_and_swap(
     let new = beside(program, ".new");
     let result = (|| {
         let response = agent().get(&release.url).call().map_err(offline)?;
-        save_checked(&mut response.into_reader(), &part, release, progress)?;
+        let size = response
+            .header("Content-Length")
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(MAX_SIZE)
+            .clamp(1, MAX_SIZE);
+        save_checked(&mut response.into_reader(), &part, release, size, progress)?;
         if release.url.ends_with(".tar.gz") {
             unpack(&part, &new)?;
         } else {
@@ -428,17 +421,6 @@ pub fn restart_if_asked() {
 mod tests {
     use super::*;
 
-    const FROM: &str = "https://github.com/el-rato/livre/releases/download/";
-
-    fn json(url: &str, digest: &str) -> String {
-        format!(
-            r#"{{"tag_name":"v1.2.3","assets":[
-                {{"name":"SHA256SUMS.txt","size":9,"browser_download_url":"x"}},
-                {{"name":"Livre-v1.2.3-linux-x64.tar.gz","size":5,"digest":"{digest}",
-                  "browser_download_url":"{url}"}}]}}"#
-        )
-    }
-
     fn sha(bytes: &[u8]) -> String {
         Sha256::digest(bytes)
             .iter()
@@ -451,7 +433,6 @@ mod tests {
             version: "1.2.3".into(),
             url: String::new(),
             sha256: sha(bytes),
-            size: bytes.len() as u64,
         }
     }
 
@@ -466,17 +447,25 @@ mod tests {
     }
 
     #[test]
-    fn reads_only_our_own_checked_releases() {
-        let digest = format!("sha256:{}", sha(b"hello"));
-        let url = format!("{FROM}v1.2.3/Livre-v1.2.3-linux-x64.tar.gz");
-        let read = |json: &str| read_release(json, "-linux-x64.tar.gz", FROM);
-        let found = read(&json(&url, &digest)).unwrap();
+    fn finds_the_download_for_this_computer() {
+        let (linux, windows) = (sha(b"linux"), sha(b"windows"));
+        let sums = format!(
+            "{linux}  Livre-v1.2.3-linux-x64.tar.gz\r\n{windows} *Livre-v1.2.3-windows-x64.exe\n"
+        );
+        let read = |sums: &str, package| read_release(sums, package, RELEASES);
+        let found = read(&sums, "-linux-x64.tar.gz").unwrap();
         assert_eq!(found.version, "1.2.3");
-        assert_eq!(found.sha256, sha(b"hello"));
-        assert!(read(&json("https://example.com/livre", &digest)).is_err());
-        assert!(read(&json(&url, "")).is_err());
-        assert!(read("not json").is_err());
-        assert!(read_release(&json(&url, &digest), "-windows-x64.exe", FROM).is_err());
+        assert_eq!(found.sha256, linux);
+        assert_eq!(
+            found.url,
+            "https://github.com/el-rato/livre/releases/download/v1.2.3/Livre-v1.2.3-linux-x64.tar.gz"
+        );
+        assert_eq!(read(&sums, "-windows-x64.exe").unwrap().sha256, windows);
+        assert!(read(&sums, "-mac.dmg").is_err());
+        assert!(read("<html>Not found</html>", "-windows-x64.exe").is_err());
+        assert!(read("abc  Livre-v1.2.3-windows-x64.exe", "-windows-x64.exe").is_err());
+        let elsewhere = format!("{linux}  Livre-v../../x-linux-x64.tar.gz");
+        assert!(read(&elsewhere, "-linux-x64.tar.gz").is_err());
     }
 
     #[test]
@@ -484,7 +473,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let to = dir.path().join("part");
         let good = release(b"hello");
-        let save = |bytes: &[u8]| save_checked(&mut &bytes[..], &to, &good, &|_| {});
+        let save = |bytes: &[u8]| save_checked(&mut &bytes[..], &to, &good, 5, &|_| {});
         assert!(save(b"hello").is_ok());
         assert_eq!(std::fs::read(&to).unwrap(), b"hello");
         assert!(save(b"hellO").is_err());
