@@ -101,6 +101,12 @@ const MIGRATIONS: &[&str] = &[
         day INTEGER PRIMARY KEY
     );
     "#,
+    // v7: books taken out of the library. They are kept for a while, so that
+    // removing one can be undone; a watched book stays listed as removed for
+    // as long as its file is there, or the next scan would add it again.
+    r#"
+    ALTER TABLE books ADD COLUMN removed_at INTEGER;
+    "#,
 ];
 
 /// One connection sets up the database at a time: at startup the window and a

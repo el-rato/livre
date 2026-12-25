@@ -314,7 +314,7 @@ impl QuoteRenderer {
         let width = ((full_w as f32 * scale).round() as u32).max(1);
 
         let (colors, mut canvas) = match cover.filter(|_| style.background.is_none()) {
-            Some(cover) => (ON_COVER, blurred(cover, width, height)),
+            Some(cover) => (ON_COVER, blurred(cover, width, height, 2.6)),
             None => {
                 let b = BACKGROUNDS[style.background.unwrap_or(0).min(BACKGROUNDS.len() - 1)];
                 (b, backdrop(&b, width, height))
@@ -424,7 +424,7 @@ impl QuoteRenderer {
                 y += layout.height() + CREDIT_GAP;
             }
         }
-        grain(&mut canvas);
+        grain(&mut canvas, 7);
         QuoteImage {
             page: canvas.finish(),
             cut,
@@ -529,7 +529,7 @@ fn backdrop(b: &Background, width: u32, height: u32) -> Canvas {
 }
 
 /// Fine film grain, the same every time. It also hides bands in the colours.
-fn grain(canvas: &mut Canvas) {
+fn grain(canvas: &mut Canvas, most: i32) {
     let mut state = 0x9E37_79B9_u32;
     let mut next = || {
         state ^= state << 13;
@@ -538,16 +538,28 @@ fn grain(canvas: &mut Canvas) {
         (state >> 24) as i32
     };
     for px in canvas.rgba.as_chunks_mut::<4>().0 {
-        // Two throws: mostly small steps, up to 7 of 255 either way.
-        let step = (next() + next() - 255) / 34;
+        // Two throws: mostly small steps, up to `most` either way.
+        let step = (next() + next() - 255) * (most + 1) / 256;
         for c in &mut px[..3] {
             *c = (i32::from(*c) + step).clamp(0, 255) as u8;
         }
     }
 }
 
+/// A cover out of focus and dark enough for white text, `width` × `height`
+/// pixels of RGBA. `None`: no picture.
+pub fn behind_text(rgba: &[u8], size: (u32, u32), width: u32, height: u32) -> Option<Vec<u8>> {
+    if size.0 == 0 || size.1 == 0 || width == 0 || height == 0 {
+        return None;
+    }
+    let cover = image::RgbaImage::from_raw(size.0, size.1, rgba.to_vec())?;
+    let mut canvas = blurred(&cover, width, height, 7.0);
+    grain(&mut canvas, 1); // or the soft colours show bands
+    Some(canvas.rgba)
+}
+
 /// The cover, filling the image, out of focus and dark enough for white text.
-fn blurred(cover: &image::RgbaImage, width: u32, height: u32) -> Canvas {
+fn blurred(cover: &image::RgbaImage, width: u32, height: u32, softness: f32) -> Canvas {
     use image::imageops;
     let (cw, ch) = (cover.width().max(1), cover.height().max(1));
     // The largest part of the cover with the image's proportions.
@@ -561,7 +573,7 @@ fn blurred(cover: &image::RgbaImage, width: u32, height: u32) -> Canvas {
     // Blurring a tiny copy is the same as blurring the whole, and quick.
     let small_h = (54.0 / ratio).round().max(1.0) as u32;
     let small = imageops::resize(&part, 54, small_h, imageops::FilterType::Triangle);
-    let soft = imageops::blur(&small, 2.6);
+    let soft = imageops::blur(&small, softness);
     let large = imageops::resize(&soft, width, height, imageops::FilterType::CatmullRom);
     let vivid = crate::main_colour(cover.as_raw()).unwrap_or_default();
     let mut canvas = Canvas::new(width, height, [0; 4]);
@@ -615,7 +627,7 @@ mod tests {
     /// Rows with anything other than the plain gradient on them.
     fn inked_rows(img: &RenderedPage, b: &Background) -> (u32, u32) {
         let mut plain = backdrop(b, img.width, img.height);
-        grain(&mut plain);
+        grain(&mut plain, 7);
         let row = img.width as usize * 4;
         let differs: Vec<u32> = (0..img.height)
             .filter(|y| {
@@ -624,6 +636,21 @@ mod tests {
             })
             .collect();
         (differs[0], differs[differs.len() - 1])
+    }
+
+    #[test]
+    fn backdrops_are_dark_whatever_the_cover() {
+        let white = vec![255; 40 * 60 * 4];
+        let px = behind_text(&white, (40, 60), 90, 40).unwrap();
+        assert_eq!(px.len(), 90 * 40 * 4);
+        assert!(
+            px.as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p[0] < 120 && p[3] == 255)
+        );
+        assert!(behind_text(&white, (40, 61), 90, 40).is_none());
+        assert!(behind_text(&[], (0, 0), 90, 40).is_none());
     }
 
     #[test]

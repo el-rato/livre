@@ -1,11 +1,12 @@
 // Reading stats and the daily goal (spec §10).
 import { Theme, Icons } from "theme.slint";
-import { CardSurface, EmptyState, FocusRing, Icon, PageHeader, PageScroll, ScrollBar, Stepper } from "components.slint";
+import { CardSurface, EmptyState, FocusRing, Icon, PageHeader, PageScroll, ScrollBar, ShelfTitle, Stepper } from "components.slint";
 import { BookItem, BookRow } from "books.slint";
 
 // One bar of a chart.
 export struct StatBar {
     label: string,
+    initial: string, // "M"
     fraction: float, // of the chart's height
     value: string,
     current: bool,
@@ -137,6 +138,90 @@ export component GoalChip inherits Rectangle {
                 text: StatsState.streak-text;
                 font-size: 12px;
                 color: Theme.text-secondary;
+            }
+        }
+    }
+}
+
+// Home, beside the book: today's goal and the week so far. Opens the Stats page.
+export component GoalCard inherits CardSurface {
+    callback clicked();
+    border-radius: 20px;
+    accessible-role: button;
+    accessible-label: "Reading goal: " + (StatsState.goal-met ? "met today" : StatsState.today-minutes + " of " + StatsState.goal-minutes + " minutes") + ", " + StatsState.streak-text;
+    accessible-action-default => { root.clicked(); }
+    drop-shadow-blur: touch.has-hover ? 28px : 18px;
+    animate drop-shadow-blur { duration: Theme.normal; easing: ease-out; }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    FocusRing {
+        radius: root.border-radius;
+        activated => { root.clicked(); }
+    }
+    VerticalLayout {
+        padding: 20px;
+        padding-bottom: 18px;
+        alignment: space-between;
+        Text {
+            text: "Today's Reading";
+            font-size: 13px;
+            font-weight: 600;
+            color: Theme.text-secondary;
+            horizontal-alignment: center;
+        }
+        HorizontalLayout {
+            alignment: center;
+            GoalRing {
+                width: 128px;
+                height: 128px;
+                thickness: 10px;
+                fraction: StatsState.goal-fraction;
+                VerticalLayout {
+                    alignment: center;
+                    Text {
+                        text: StatsState.today-minutes;
+                        font-family: Theme.serif;
+                        font-size: 38px;
+                        font-weight: 700;
+                        color: Theme.text;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: StatsState.goal-met ? "goal met" : "of " + StatsState.goal-minutes + " min";
+                        font-size: 12px;
+                        color: StatsState.goal-met ? Theme.accent : Theme.text-secondary;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+        }
+        // The last seven days: full when the goal was met.
+        HorizontalLayout {
+            alignment: space-between;
+            for day in StatsState.days: VerticalLayout {
+                property <bool> met: day.fraction > 0 && day.fraction >= StatsState.goal-line - 0.001;
+                spacing: 6px;
+                Rectangle {
+                    width: 22px;
+                    height: 22px;
+                    border-radius: 11px;
+                    background: parent.met ? Theme.accent : day.fraction > 0 ? Theme.accent.with-alpha(0.28) : Theme.text.with-alpha(Theme.contrast ? 0.3 : 0.07);
+                    if parent.met: Icon {
+                        source: Icons.check;
+                        size: 12px;
+                        tint: Theme.on-accent;
+                    }
+                }
+                Text {
+                    text: day.initial;
+                    font-size: 11px;
+                    font-weight: day.current ? 700 : 400;
+                    color: day.current ? Theme.text : Theme.text-secondary;
+                    horizontal-alignment: center;
+                }
             }
         }
     }
@@ -458,12 +543,7 @@ export component StatsPage inherits Rectangle {
                 }
             }
 
-            Text {
-                text: "Books Read in " + StatsState.year;
-                font-size: 20px;
-                font-weight: 700;
-                color: Theme.text;
-            }
+            ShelfTitle { text: "Books Read in " + StatsState.year; }
             if root.finished-books.length == 0: Text {
                 text: "Books you read to the last page are kept here.";
                 font-size: 13px;

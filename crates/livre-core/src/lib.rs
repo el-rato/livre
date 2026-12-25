@@ -14,7 +14,8 @@ pub mod watch;
 pub use ai::{AiUsage, CachedAnswer};
 pub use annotations::{Annotation, AnnotationKind, HighlightColor, NewAnnotation};
 pub use library::{
-    Book, Format, ImportOutcome, Library, LibraryError, Query, Sort, Source, scan_folder,
+    Book, Format, ImportOutcome, KEEP_REMOVED_DAYS, Library, LibraryError, Query, Shelf, Sort,
+    Source, scan_folder,
 };
 pub use locator::Locator;
 pub use paths::AppPaths;

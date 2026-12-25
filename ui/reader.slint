@@ -89,6 +89,19 @@ export struct ReaderColors {
     dark: bool,
 }
 
+// A group of controls floating over the page.
+component Island inherits Rectangle {
+    in property <ReaderColors> colors;
+    height: 44px;
+    border-radius: 22px;
+    background: colors.panel;
+    border-width: 1px;
+    border-color: colors.line;
+    drop-shadow-blur: 18px;
+    drop-shadow-offset-y: 5px;
+    drop-shadow-color: colors.dark ? #00000070 : #00000024;
+}
+
 component IconButton inherits Rectangle {
     in property <image> icon;
     in property <string> label;
@@ -104,7 +117,7 @@ component IconButton inherits Rectangle {
     accessible-action-default => { root.clicked(); }
     width: label == "" ? 36px : row.preferred-width + 20px;
     height: 34px;
-    border-radius: 8px;
+    border-radius: 17px;
     background: active ? colors.accent.with-alpha(0.16) : touch.has-hover ? colors.ink.with-alpha(0.08) : transparent;
     animate background { duration: Theme.fast; }
     row := HorizontalLayout {
@@ -992,7 +1005,7 @@ export component ReaderView inherits Rectangle {
     // The top bar and scrubber are up.
     property <bool> bars: ReaderState.controls && !ReaderState.locked-in;
     // Side panels start under the top bar.
-    property <length> panel-top: ReaderState.locked-in ? 0px : 52px;
+    property <length> panel-top: ReaderState.locked-in ? 14px : 64px;
     // Text can be selected (not on printed PDF pages).
     property <bool> can-select: !ReaderState.is-pdf && !ReaderState.scroll-mode;
     // On the text, with some slack: from the first line's start to the last
@@ -1454,38 +1467,56 @@ export component ReaderView inherits Rectangle {
         y: root.height - 30px;
     }
 
-    // Top bar.
+    // Top controls: two islands and the title between them, over the page.
     Rectangle {
-        y: root.bars ? 0px : -8px;
-        height: 52px;
+        property <length> title-room: root.width - 2 * max(tools-left.width, tools-right.width) - 72px;
+        y: root.bars || ReaderState.panel != 0 ? 0px : -10px;
+        height: 64px;
         width: root.width;
-        background: ReaderState.colors.page.with-alpha(0.94);
         opacity: root.bars || (ReaderState.panel != 0 && !ReaderState.locked-in) ? 1 : 0;
         visible: self.opacity > 0;
-        animate opacity, y { duration: 200ms; easing: ease-out; }
+        animate opacity, y { duration: 220ms; easing: ease-out; }
 
         // Swallow clicks so they don't turn pages.
         TouchArea {
             changed has-hover => { ReaderState.hovered += self.has-hover ? 1 : -1; }
         }
 
-        HorizontalLayout {
-            padding-left: 12px;
-            padding-right: 12px;
-            spacing: 4px;
-            alignment: space-between;
-            HorizontalLayout {
-                alignment: start;
-                spacing: 4px;
+        if self.title-room > 120px: Island {
+            colors: ReaderState.colors;
+            x: (parent.width - self.width) / 2;
+            y: 10px;
+            width: min(book-title.preferred-width + 36px, parent.title-room);
+            book-title := Text {
+                x: 18px;
+                width: parent.width - 36px;
+                text: ReaderState.book-title;
+                font-family: Theme.serif;
+                font-size: 14px;
+                font-weight: 600;
+                color: ReaderState.colors.ink;
+                overflow: elide;
+                horizontal-alignment: center;
+            }
+        }
+        tools-left := Island {
+            colors: ReaderState.colors;
+            x: 14px;
+            y: 10px;
+            width: left-row.preferred-width;
+            left-row := HorizontalLayout {
+                padding-left: 5px;
+                padding-right: 5px;
+                spacing: 2px;
                 IconButton {
-                    y: 9px;
+                    y: 5px;
                     icon: Icons.back;
                     label: "Library";
                     colors: ReaderState.colors;
                     clicked => { ReaderState.close(); }
                 }
                 IconButton {
-                    y: 9px;
+                    y: 5px;
                     icon: Icons.contents;
                     tip: "Contents";
                     colors: ReaderState.colors;
@@ -1493,7 +1524,7 @@ export component ReaderView inherits Rectangle {
                     clicked => { ReaderState.panel = ReaderState.panel == 1 ? 0 : 1; }
                 }
                 if ReaderState.pdf-book: IconButton {
-                    y: 9px;
+                    y: 5px;
                     icon: Icons.pages;
                     tip: "Pages";
                     colors: ReaderState.colors;
@@ -1504,21 +1535,18 @@ export component ReaderView inherits Rectangle {
                     }
                 }
             }
-            Text {
-                text: ReaderState.book-title;
-                font-size: 13px;
-                font-weight: 600;
-                color: ReaderState.colors.ink;
-                vertical-alignment: center;
-                overflow: elide;
-                horizontal-alignment: center;
-                horizontal-stretch: 1;
-            }
-            HorizontalLayout {
-                alignment: end;
-                spacing: 4px;
+        }
+        tools-right := Island {
+            colors: ReaderState.colors;
+            x: parent.width - self.width - 14px;
+            y: 10px;
+            width: right-row.preferred-width;
+            right-row := HorizontalLayout {
+                padding-left: 5px;
+                padding-right: 5px;
+                spacing: 2px;
                 if !ReaderState.is-pdf && AiState.ready && AiState.recap: IconButton {
-                    y: 9px;
+                    y: 5px;
                     icon: Icons.sparkles;
                     tip: "Previously on…";
                     colors: ReaderState.colors;
@@ -1532,7 +1560,7 @@ export component ReaderView inherits Rectangle {
                     }
                 }
                 if !ReaderState.is-pdf: IconButton {
-                    y: 9px;
+                    y: 5px;
                     icon: Icons.read-aloud;
                     tip: ReaderState.speaking ? "Stop reading aloud" : "Read aloud   Ctrl+Shift+U";
                     colors: ReaderState.colors;
@@ -1546,7 +1574,7 @@ export component ReaderView inherits Rectangle {
                     }
                 }
                 if !ReaderState.is-pdf: IconButton {
-                    y: 9px;
+                    y: 5px;
                     icon: Icons.search;
                     tip: "Search   Ctrl+F";
                     colors: ReaderState.colors;
@@ -1554,7 +1582,7 @@ export component ReaderView inherits Rectangle {
                     clicked => { ReaderState.panel = ReaderState.panel == 4 ? 0 : 4; }
                 }
                 IconButton {
-                    y: 9px;
+                    y: 5px;
                     icon: Icons.bookmark;
                     tip: ReaderState.bookmarked ? "Remove bookmark   Ctrl+D" : "Bookmark this page   Ctrl+D";
                     colors: ReaderState.colors;
@@ -1562,7 +1590,7 @@ export component ReaderView inherits Rectangle {
                     clicked => { ReaderState.toggle-bookmark(); }
                 }
                 IconButton {
-                    y: 9px;
+                    y: 5px;
                     label: "Aa";
                     tip: "Themes and text";
                     colors: ReaderState.colors;
@@ -1570,7 +1598,7 @@ export component ReaderView inherits Rectangle {
                     clicked => { ReaderState.panel = ReaderState.panel == 2 ? 0 : 2; }
                 }
                 IconButton {
-                    y: 9px;
+                    y: 5px;
                     icon: Icons.lock-in;
                     tip: "Locked in   F11";
                     colors: ReaderState.colors;
@@ -1578,35 +1606,33 @@ export component ReaderView inherits Rectangle {
                 }
             }
         }
-        Rectangle {
-            y: parent.height - 1px;
-            height: 1px;
-            background: ReaderState.colors.line;
-        }
     }
 
     // Bottom bar: scrubber.
     Rectangle {
         property <float> shown: root.scrub-preview >= 0 ? root.scrub-preview : ReaderState.progress;
-        y: root.height - self.height + (root.bars ? 0px : 8px);
-        height: 64px;
-        width: root.width;
-        background: ReaderState.colors.page.with-alpha(0.94);
+        y: root.height - self.height - 14px + (root.bars ? 0px : 10px);
+        height: 60px;
+        x: (root.width - self.width) / 2;
+        width: min(760px, root.width - 28px);
+        border-radius: 20px;
+        background: ReaderState.colors.panel;
+        border-width: 1px;
+        border-color: ReaderState.colors.line;
+        drop-shadow-blur: 22px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: ReaderState.colors.dark ? #00000070 : #00000026;
         opacity: root.bars ? 1 : 0;
         visible: self.opacity > 0;
-        animate opacity, y { duration: 200ms; easing: ease-out; }
+        animate opacity, y { duration: 220ms; easing: ease-out; }
 
-        TouchArea { }
-
-        Rectangle {
-            height: 1px;
-            y: 0px;
-            background: ReaderState.colors.line;
+        TouchArea {
+            changed has-hover => { ReaderState.hovered += self.has-hover ? 1 : -1; }
         }
         track := Rectangle {
-            x: 48px;
+            x: 26px;
             y: 18px;
-            width: parent.width - 96px;
+            width: parent.width - 52px;
             height: 4px;
             border-radius: 2px;
             background: ReaderState.colors.ink.with-alpha(0.12);
@@ -1649,8 +1675,11 @@ export component ReaderView inherits Rectangle {
             }
         }
         Text {
-            y: 34px;
-            x: (parent.width - self.width) / 2;
+            y: 33px;
+            x: 26px;
+            width: parent.width - 52px;
+            horizontal-alignment: center;
+            overflow: elide;
             text: root.scrub-preview >= 0 ? round(root.scrub-preview * 100) + "%" : ReaderState.page-label == "" ? ReaderState.chapter-title : ReaderState.chapter-title + "   ·   " + ReaderState.page-label;
             font-size: 12px;
             color: ReaderState.colors.muted;
@@ -1662,10 +1691,18 @@ export component ReaderView inherits Rectangle {
         property <length> cell-w: 150px;
         property <length> cell-h: 226px;
         property <int> cols: max(1, floor((self.width - 32px) / self.cell-w));
+        x: 14px;
         y: root.panel-top;
-        width: root.width;
-        height: root.height - root.panel-top;
+        width: root.width - 28px;
+        height: root.height - root.panel-top - 14px;
+        border-radius: 18px;
+        clip: true;
+        border-width: 1px;
+        border-color: ReaderState.colors.line;
         background: ReaderState.colors.panel;
+        drop-shadow-blur: 30px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000038;
         TouchArea { }
         Flickable {
             viewport-height: ceil(ReaderState.thumbs.length / pages-panel.cols) * pages-panel.cell-h + 32px;
@@ -1716,13 +1753,18 @@ export component ReaderView inherits Rectangle {
 
     // Contents panel.
     Rectangle {
-        x: ReaderState.panel == 1 ? 0px : -self.width - 20px;
+        x: ReaderState.panel == 1 ? 14px : -self.width - 30px;
         y: root.panel-top;
         width: min(360px, root.width * 0.8);
-        height: root.height - root.panel-top;
+        height: root.height - root.panel-top - 14px;
+        border-radius: 18px;
+        clip: true;
+        border-width: 1px;
+        border-color: ReaderState.colors.line;
         background: ReaderState.colors.panel;
-        drop-shadow-blur: 24px;
-        drop-shadow-color: #00000030;
+        drop-shadow-blur: 30px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000038;
         animate x { duration: 240ms; easing: cubic-bezier(0.22, 0.8, 0.24, 1); }
         TouchArea { }
         VerticalLayout {
@@ -1794,11 +1836,13 @@ export component ReaderView inherits Rectangle {
     // Aa panel.
     Rectangle {
         x: root.width - self.width - 14px;
-        y: root.panel-top + (ReaderState.panel == 2 ? 8px : 0px);
+        y: root.panel-top + (ReaderState.panel == 2 ? 0px : -8px);
         width: 320px;
         // Never taller than the window: the rest scrolls.
-        height: min(aa.preferred-height, root.height - 60px - 14px);
-        border-radius: 14px;
+        height: min(aa.preferred-height, root.height - root.panel-top - 14px);
+        border-radius: 18px;
+        border-width: 1px;
+        border-color: ReaderState.colors.line;
         clip: true;
         background: ReaderState.colors.panel;
         drop-shadow-blur: 28px;
@@ -2239,7 +2283,7 @@ export component ReaderView inherits Rectangle {
         width: player-row.preferred-width;
         height: 46px;
         x: (root.width - self.width) / 2;
-        y: root.height - self.height - (root.bars ? 76px : 44px) + (ReaderState.speaking ? 0px : 16px);
+        y: root.height - self.height - (root.bars ? 86px : 44px) + (ReaderState.speaking ? 0px : 16px);
         border-radius: 23px;
         background: ReaderState.colors.panel;
         border-width: 1px;
@@ -2318,14 +2362,19 @@ export component ReaderView inherits Rectangle {
         }
     }
     Rectangle {
-        x: ReaderState.panel == 4 ? root.width - self.width : root.width + 20px;
+        x: ReaderState.panel == 4 ? root.width - self.width - 14px : root.width + 30px;
         visible: self.x < root.width;
         y: root.panel-top;
         width: min(380px, root.width * 0.8);
-        height: root.height - root.panel-top;
+        height: root.height - root.panel-top - 14px;
+        border-radius: 18px;
+        clip: true;
+        border-width: 1px;
+        border-color: ReaderState.colors.line;
         background: ReaderState.colors.panel;
-        drop-shadow-blur: 24px;
-        drop-shadow-color: #00000030;
+        drop-shadow-blur: 30px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000038;
         animate x { duration: 240ms; easing: cubic-bezier(0.22, 0.8, 0.24, 1); }
         TouchArea {
             scroll-event(event) => { accept }

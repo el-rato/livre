@@ -199,11 +199,13 @@ fn fit_to_screen(w: &winit::window::Window) {
 fn install_toast(ui: &AppWindow) {
     let timer = Rc::new(Timer::default());
     let weak = ui.as_weak();
-    ui.on_show_toast(move |text| {
+    let present = Rc::new(move |text: slint::SharedString, undo: i32| {
         let Some(ui) = weak.upgrade() else { return };
         // Longer messages stay longer: about 15 characters a second.
-        let shown = (text.chars().count() as u64 * 65).clamp(3200, 12_000);
+        let least = if undo > 0 { 8000 } else { 3200 };
+        let shown = (text.chars().count() as u64 * 65).clamp(least, 12_000);
         ui.set_toast(text);
+        ui.set_toast_undo(undo);
         ui.set_toast_visible(true);
         let weak = weak.clone();
         timer.start(
@@ -216,6 +218,9 @@ fn install_toast(ui: &AppWindow) {
             },
         );
     });
+    let show = present.clone();
+    ui.on_show_toast(move |text| show(text, 0));
+    ui.on_show_undo(move |text, book| present(text, book));
 }
 
 /// Files dragged from the file manager onto the window are imported. winit delivers one

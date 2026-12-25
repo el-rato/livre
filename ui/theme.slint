@@ -21,15 +21,19 @@ export global Theme {
     out property <bool> paper: mode == ThemeMode.paper;
 
     // Surfaces
-    out property <color> background: contrast ? #000000 : dark ? #161618 : paper ? #f3ead8 : #f5f5f8;
-    out property <color> surface: contrast ? #000000 : dark ? #1d1d20 : paper ? #eadfc8 : #ebebf0;
-    out property <color> card: contrast ? #000000 : dark ? #26262a : paper ? #fefaf1 : #ffffff;
+    out property <color> background: contrast ? #000000 : dark ? #141416 : paper ? #f7efe0 : #fcfcfd;
+    out property <color> surface: contrast ? #000000 : dark ? #1c1c1f : paper ? #eee3cd : #f2f2f5;
+    out property <color> card: contrast ? #000000 : dark ? #222226 : paper ? #fffbf3 : #ffffff;
     // A card's edge is a breath of shadow, not an outline.
     out property <color> card-line: contrast ? #a0a0a0 : dark ? #ffffff14 : paper ? #6b451a1a : #0000000f;
     out property <color> card-shadow: dark ? #00000000 : paper ? #5a3c1424 : #1c1c3c1c;
+    out property <color> menu: contrast ? #000000 : dark ? #2b2b2f : paper ? #fffbf3 : #ffffff;
+    // The chosen one in a list: quiet, the words carry it.
+    out property <color> selection: contrast ? #ffd60a40 : dark ? #ffffff17 : paper ? #6b451a1f : #0000000f;
+    out property <color> danger: contrast ? #ff8a80 : dark ? #ff6259 : #d3302f;
     // Something lying on a control, like a segmented picker's thumb.
     out property <color> raised: contrast ? #5c5c00 : dark ? #636366 : #ffffff;
-    out property <color> separator: contrast ? #a0a0a0 : dark ? #3a3a3c : paper ? #e0d4bc : #e2e2e8;
+    out property <color> separator: contrast ? #a0a0a0 : dark ? #313135 : paper ? #e0d4bc : #e6e6eb;
     out property <color> hover: contrast ? #ffffff33 : dark ? #ffffff10 : #0000000a;
 
     // Text
@@ -73,6 +77,10 @@ export global Icons {
     out property <image> book: @image-url("../assets/icons/book-open.svg");
     out property <image> search: @image-url("../assets/icons/search.svg");
     out property <image> folder: @image-url("../assets/icons/folder.svg");
+    out property <image> more: @image-url("../assets/icons/ellipsis.svg");
+    out property <image> trash: @image-url("../assets/icons/trash-2.svg");
+    out property <image> circle: @image-url("../assets/icons/circle.svg");
+    out property <image> chevron-right: @image-url("../assets/icons/chevron-right.svg");
     out property <image> back: @image-url("../assets/icons/arrow-left.svg");
     out property <image> clear: @image-url("../assets/icons/x.svg");
     // Reader

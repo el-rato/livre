@@ -1,7 +1,8 @@
 import { Theme, ThemeMode, Icons } from "theme.slint";
-import { Icon, KeyNav, RailTip, SidebarItem } from "components.slint";
-import { BookCover, BookItem, CoverArt, CoverZoom } from "books.slint";
-import { HighlightRow, HighlightsPage, HomePage, LibraryPage, PdfPage, SettingsPage } from "pages.slint";
+import { Icon, KeyNav, RailTip, SidebarHeading, SidebarItem } from "components.slint";
+import { BookCover, BookItem, BookMenu, CoverArt, CoverZoom } from "books.slint";
+import { BookMenuLayer } from "book_menu.slint";
+import { HighlightRow, HighlightsPage, HomePage, LibraryPage, PdfPage, RemovedBook, SettingsPage } from "pages.slint";
 import { AiState, AiAnswer, AiGloss } from "ai.slint";
 import { SystemState, UpdateStep } from "system.slint";
 import { GoalCelebration, StatBar, StatsPage, StatsState } from "stats.slint";
@@ -9,7 +10,7 @@ import { ReaderView, ReaderState, TocItem, ReaderSwatch, ReaderColors, ThumbItem
 
 import { QuoteStudio, QuoteState, QuoteSwatch } from "quote.slint";
 
-export { QuoteState, QuoteSwatch, SystemState, UpdateStep, HighlightRow, AiState, AiAnswer, AiGloss, StatBar, StatsState, Theme, ThemeMode, BookItem, CoverArt, ReaderState, TocItem, ReaderSwatch, ReaderColors, ThumbItem, ScrollPage, PageRect, NoteItem, DefineRow, SearchRow }
+export { BookMenu, RemovedBook, QuoteState, QuoteSwatch, SystemState, UpdateStep, HighlightRow, AiState, AiAnswer, AiGloss, StatBar, StatsState, Theme, ThemeMode, BookItem, CoverArt, ReaderState, TocItem, ReaderSwatch, ReaderColors, ThumbItem, ScrollPage, PageRect, NoteItem, DefineRow, SearchRow }
 
 // Pages: 0 Home · 1 Library · 2 PDFs · 3 Highlights · 4 Settings · 5 Stats
 component PageHost inherits Rectangle {
@@ -29,6 +30,7 @@ export component AppWindow inherits Window {
     in property <[BookItem]> library-books;
     in property <[BookItem]> pdf-books;
     in property <[BookItem]> reading-books;
+    in property <string> hero-note;
     in property <[BookItem]> more-books; // reading-books without the first
     in property <[BookItem]> recent-books;
     in property <[BookItem]> finished-books; // this year
@@ -36,16 +38,18 @@ export component AppWindow inherits Window {
     in property <string> highlight-summary;
     in property <int> library-count;
     in property <[string]> watched-folders;
+    in property <[RemovedBook]> removed-books;
 
     // Library query (two-way so Rust can read it).
     in-out property <string> search;
     in-out property <int> sort;    // 0 Recent · 1 Title · 2 Author
-    in-out property <int> filter;  // 0 All · 1 EPUB · 2 PDF
+    in-out property <int> filter;  // 0 All · 1 Unread · 2 Reading · 3 Finished
 
     // Transient UI state.
     in property <bool> drop-active;
     in property <string> toast;
     in property <bool> toast-visible;
+    in property <int> toast-undo; // the removed book "Undo" brings back; 0: no such button
     in-out property <bool> reader-open;
 
     callback add-books();
@@ -58,6 +62,9 @@ export component AppWindow inherits Window {
     // Background work asks the UI thread to reload library data.
     callback refresh-requested();
     callback show-toast(string);
+    callback show-undo(string, int);
+    callback restore-book(int);
+    callback delete-book(int);
     // The window size changed (the reader re-paginates).
     callback window-resized();
 
@@ -302,7 +309,7 @@ export component AppWindow inherits Window {
         HorizontalLayout {
             // Sidebar
             Rectangle {
-                width: Theme.compact ? 64px : 230px;
+                width: Theme.compact ? 64px : 224px;
                 background: Theme.surface;
                 animate background { duration: Theme.normal; }
 
@@ -312,13 +319,14 @@ export component AppWindow inherits Window {
                     spacing: 2px;
 
                     Text {
-                        text: Theme.compact ? "L" : "Livre";
+                        text: Theme.compact ? "L" : " Livre";
                         horizontal-alignment: Theme.compact ? center : left;
                         font-family: Theme.serif;
-                        font-size: 26px;
+                        font-size: 24px;
                         font-weight: 700;
+                        letter-spacing: -0.5px;
                         color: Theme.text;
-                        height: 52px;
+                        height: 48px;
                         vertical-alignment: top;
                     }
                     side0 := SidebarItem {
@@ -328,9 +336,11 @@ export component AppWindow inherits Window {
                         clicked => { root.go(0, self.focused); }
                         step(d) => { root.focus-sidebar(0 + d); }
                     }
+                    SidebarHeading { text: "Library"; }
                     side1 := SidebarItem {
                         icon: Icons.library;
-                        label: "Library";
+                        label: "All Books";
+                        count: root.library-count;
                         selected: root.page == 1;
                         clicked => { root.go(1, self.focused); }
                         step(d) => { root.focus-sidebar(1 + d); }
@@ -338,10 +348,12 @@ export component AppWindow inherits Window {
                     side2 := SidebarItem {
                         icon: Icons.document;
                         label: "PDFs";
+                        count: root.pdf-books.length;
                         selected: root.page == 2;
                         clicked => { root.go(2, self.focused); }
                         step(d) => { root.focus-sidebar(2 + d); }
                     }
+                    SidebarHeading { text: "Your Reading"; }
                     side3 := SidebarItem {
                         icon: Icons.highlight;
                         label: "Highlights";
@@ -384,6 +396,10 @@ export component AppWindow inherits Window {
                         reading-books: root.reading-books;
                         more-books: root.more-books;
                         recent-books: root.recent-books;
+                        hero-note: root.hero-note;
+                        library-count: root.library-count;
+                        add-books => { root.add-books(); }
+                        add-folder => { root.add-folder(); }
                         browse-library => { root.go(1, false); }
                         show-stats => { root.go(5, false); }
                         open(id) => { root.open(id); }
@@ -438,6 +454,9 @@ export component AppWindow inherits Window {
                     settings := SettingsPage {
                         active: root.page == 4;
                         watched-folders: root.watched-folders;
+                        removed-books: root.removed-books;
+                        restore-book(id) => { root.restore-book(id); }
+                        delete-book(id) => { root.delete-book(id); }
                         theme-selected(mode) => { root.theme-selected(mode); }
                         add-folder => { root.add-folder(); }
                         remove-folder(path) => { root.remove-folder(path); }
@@ -542,6 +561,16 @@ export component AppWindow inherits Window {
         }
     }
 
+    BookMenuLayer {
+        width: root.width;
+        height: root.height;
+        read(id) => {
+            CoverZoom.book = { }; // the menu covered it: nothing to zoom from
+            root.open(id);
+        }
+        closed => { shell.focus(); }
+    }
+
     GoalCelebration {
         x: (root.width - self.width) / 2;
     }
@@ -593,7 +622,8 @@ export component AppWindow inherits Window {
     // Toast
     Rectangle {
         // One line if it fits, else wrapped.
-        property <length> w: min(toast-size.preferred-width + 40px, root.width - 32px, 560px);
+        property <length> w: min(toast-size.preferred-width + 40px + self.undo-width, root.width - 32px, 560px);
+        property <length> undo-width: root.toast-undo > 0 ? 66px : 0px;
         x: (root.width - self.w) / 2;
         y: root.height - 24px - self.height + (root.toast-visible ? 0px : 16px);
         width: self.w;
@@ -612,12 +642,33 @@ export component AppWindow inherits Window {
             visible: false;
         }
         toast-text := Text {
-            width: parent.w - 38px;
+            x: 19px;
+            width: parent.w - 38px - parent.undo-width;
             text: root.toast;
             font-size: 13px;
             color: #ffffff;
             wrap: word-wrap;
             horizontal-alignment: center;
+        }
+        if root.toast-undo > 0: Rectangle {
+            x: parent.w - self.width - 5px;
+            width: 62px;
+            height: 30px;
+            border-radius: 15px;
+            background: undo-touch.has-hover ? #ffffff38 : #ffffff1f;
+            accessible-role: button;
+            accessible-label: "Undo";
+            accessible-action-default => { root.restore-book(root.toast-undo); }
+            Text {
+                text: "Undo";
+                font-size: 13px;
+                font-weight: 600;
+                color: #ffb366;
+            }
+            undo-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.restore-book(root.toast-undo); }
+            }
         }
     }
 }

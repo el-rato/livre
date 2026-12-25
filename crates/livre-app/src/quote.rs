@@ -113,7 +113,7 @@ pub fn open(ui: &AppWindow, text: &str, book: &Book) {
 }
 
 /// "Austen, Jane" as "Jane Austen". Several names stay as they are.
-fn first_name_first(author: &str) -> String {
+pub fn first_name_first(author: &str) -> String {
     match author.split_once(", ") {
         Some((last, first))
             if !first.contains([',', ';', '&']) && !last.contains(' ') && !first.is_empty() =>

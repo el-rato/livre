@@ -123,6 +123,20 @@ pub fn time_left(place: Place, (seconds, fraction): (f64, f64)) -> Option<String
     })
 }
 
+/// "3 h left" for a book read up to `progress`, once the pace is known.
+pub fn book_left(progress: f64, (seconds, fraction): (f64, f64)) -> Option<String> {
+    if seconds < MIN_SPEED_SECS || fraction <= 0.0 || progress >= 0.97 {
+        return None;
+    }
+    let left = (1.0 - progress) * seconds / fraction;
+    // Past an hour, minutes would claim more than is known.
+    Some(if left >= 3600.0 {
+        format!("about {} h left", (left / 3600.0).round())
+    } else {
+        format!("{} left", duration(left))
+    })
+}
+
 /// "less than a minute", "12 min", "4 h 20 min".
 fn duration(seconds: f64) -> String {
     let minutes = (seconds / 60.0).round() as i64;
@@ -169,6 +183,7 @@ fn bars(values: Vec<(String, i64)>, goal: i64) -> (ModelRc<StatBar>, f32) {
         .into_iter()
         .enumerate()
         .map(|(i, (label, seconds))| StatBar {
+            initial: label.chars().take(1).collect::<String>().into(),
             label: label.into(),
             fraction: scale(seconds),
             value: short_time(seconds).into(),
@@ -422,6 +437,15 @@ mod tests {
         assert_eq!(left(at(99)), None);
         assert_eq!(time_left(at(9), (20.0, 0.1)), None); // too early to tell
         assert_eq!(time_left(at(9), (0.0, 0.0)), None);
+    }
+
+    #[test]
+    fn time_left_on_home() {
+        let speed = (600.0, 0.1);
+        assert_eq!(book_left(0.5, speed).unwrap(), "50 min left");
+        assert_eq!(book_left(0.0, (3600.0, 0.1)).unwrap(), "about 10 h left");
+        assert_eq!(book_left(0.99, speed), None);
+        assert_eq!(book_left(0.5, (10.0, 0.1)), None);
     }
 
     #[test]

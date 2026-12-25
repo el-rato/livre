@@ -180,6 +180,7 @@ impl Library {
     pub fn highlights_by_book(&self) -> Result<Vec<(Book, Vec<Annotation>)>> {
         let mut stmt = self.conn.prepare(
             "SELECT book_id FROM annotations WHERE kind = 'highlight'
+             AND book_id IN (SELECT id FROM books WHERE removed_at IS NULL)
              GROUP BY book_id ORDER BY MAX(created_at) DESC, book_id DESC",
         )?;
         let ids: Vec<i64> = stmt

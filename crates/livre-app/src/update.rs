@@ -26,11 +26,12 @@ const PAGE: &str = "https://github.com/el-rato/livre/releases/latest";
 /// No release comes near this; anything larger is not ours.
 const MAX_SIZE: u64 = 400 * 1024 * 1024;
 
-/// The end of the file name made for this computer (see release.yml).
+/// The file made for this computer (see release.yml): its whole name, or what
+/// follows `Livre-v<version>` in it.
 const PACKAGE: Option<&str> = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
     Some("-linux-x64.tar.gz")
 } else if cfg!(all(windows, target_arch = "x86_64")) {
-    Some("-windows-x64.exe")
+    Some("Livre.exe")
 } else {
     None
 };
@@ -74,17 +75,22 @@ fn is_newer(candidate: &str, current: &str) -> bool {
     }
 }
 
-/// Find this computer's download in a release's `SHA256SUMS.txt`, whose lines
-/// read `<sha256>  Livre-v1.2.3-<package>`.
+/// Find this computer's download in a release's `SHA256SUMS.txt`. Its first
+/// line reads `# Livre 1.2.3`, the others `<sha256>  <file name>`.
 fn read_release(sums: &str, package: &str, releases: &str) -> Result<Release, String> {
+    let version = sums
+        .lines()
+        .find_map(|line| line.strip_prefix("# Livre "))
+        .map(str::trim)
+        .filter(|v| parse_version(v).is_some())
+        .ok_or("GitHub's answer made no sense. Try again later.")?;
+    let versioned = format!("Livre-v{version}{package}");
     sums.lines()
         .find_map(|line| {
             let (sha256, name) = line.split_once(' ')?;
             let name = name.trim_start_matches([' ', '*']).trim_end();
-            let version = name.strip_prefix("Livre-v")?.strip_suffix(package)?;
-            parse_version(version)?;
             let hex = sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit());
-            hex.then(|| Release {
+            (hex && (name == package || name == versioned)).then(|| Release {
                 url: format!("{releases}/download/v{version}/{name}"),
                 sha256: sha256.to_lowercase(),
                 version: version.to_string(),
@@ -450,7 +456,7 @@ mod tests {
     fn finds_the_download_for_this_computer() {
         let (linux, windows) = (sha(b"linux"), sha(b"windows"));
         let sums = format!(
-            "{linux}  Livre-v1.2.3-linux-x64.tar.gz\r\n{windows} *Livre-v1.2.3-windows-x64.exe\n"
+            "# Livre 1.2.3\r\n{linux}  Livre-v1.2.3-linux-x64.tar.gz\r\n{windows} *Livre.exe\n"
         );
         let read = |sums: &str, package| read_release(sums, package, RELEASES);
         let found = read(&sums, "-linux-x64.tar.gz").unwrap();
@@ -460,12 +466,15 @@ mod tests {
             found.url,
             "https://github.com/el-rato/livre/releases/download/v1.2.3/Livre-v1.2.3-linux-x64.tar.gz"
         );
-        assert_eq!(read(&sums, "-windows-x64.exe").unwrap().sha256, windows);
+        let found = read(&sums, "Livre.exe").unwrap();
+        assert_eq!(found.sha256, windows);
+        assert!(found.url.ends_with("/download/v1.2.3/Livre.exe"));
         assert!(read(&sums, "-mac.dmg").is_err());
-        assert!(read("<html>Not found</html>", "-windows-x64.exe").is_err());
-        assert!(read("abc  Livre-v1.2.3-windows-x64.exe", "-windows-x64.exe").is_err());
-        let elsewhere = format!("{linux}  Livre-v../../x-linux-x64.tar.gz");
-        assert!(read(&elsewhere, "-linux-x64.tar.gz").is_err());
+        assert!(read("<html>Not found</html>", "Livre.exe").is_err());
+        assert!(read("# Livre 1.2.3\nabc  Livre.exe", "Livre.exe").is_err());
+        assert!(read(&format!("{windows}  Livre.exe"), "Livre.exe").is_err());
+        let elsewhere = format!("# Livre ../../x\n{windows}  Livre.exe");
+        assert!(read(&elsewhere, "Livre.exe").is_err());
     }
 
     #[test]

@@ -171,6 +171,7 @@ export component SidebarItem inherits Rectangle {
     in property <image> icon;
     in property <string> label;
     in property <bool> selected;
+    in property <int> count;
     callback clicked;
     // Up/Down while focused.
     callback step(int);
@@ -185,7 +186,7 @@ export component SidebarItem inherits Rectangle {
     accessible-action-default => { root.clicked(); }
     height: 36px;
     border-radius: 8px;
-    background: selected ? Theme.accent-soft : touch.has-hover ? Theme.hover : transparent;
+    background: selected ? Theme.selection : touch.has-hover ? Theme.hover : transparent;
     animate background { duration: Theme.fast; easing: ease-out; }
 
     touch := TouchArea {
@@ -252,6 +253,26 @@ export component SidebarItem inherits Rectangle {
             vertical-alignment: center;
             horizontal-stretch: 1;
         }
+        if !Theme.compact && root.count > 0: Text {
+            text: root.count;
+            font-size: 12px;
+            color: Theme.text-secondary;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// The name of a group in the sidebar; a gap in the icon rail.
+export component SidebarHeading inherits Rectangle {
+    in property <string> text;
+    height: Theme.compact ? 14px : 38px;
+    if !Theme.compact: Text {
+        x: 10px;
+        y: 17px;
+        text: root.text;
+        font-size: 11px;
+        font-weight: 600;
+        color: Theme.text-secondary;
     }
 }
 
@@ -314,13 +335,15 @@ export component EmptyState inherits VerticalLayout {
 
     Icon {
         source: root.icon;
-        size: 48px;
-        tint: Theme.text-tertiary;
+        size: 40px;
+        tint: Theme.accent;
     }
     Text {
         text: root.title;
         font-family: Theme.serif;
-        font-size: 24px;
+        font-size: 23px;
+        font-weight: 700;
+        letter-spacing: -0.3px;
         color: Theme.text;
         horizontal-alignment: center;
     }
@@ -343,29 +366,77 @@ export component PageHeader inherits HorizontalLayout {
     in property <string> subtitle;
 
     spacing: 16px;
-    // Titles stay put from page to page, with or without a line above.
-    height: Theme.compact ? 54px : 58px;
+    // Titles stay put from page to page, with or without a line below.
+    height: Theme.compact ? 58px : 64px;
     VerticalLayout {
         horizontal-stretch: 1;
-        alignment: end;
-        spacing: 2px;
+        alignment: start;
+        spacing: 3px;
+        Text {
+            text: root.title;
+            font-family: Theme.serif;
+            font-size: Theme.compact ? 28px : 34px;
+            font-weight: 700;
+            letter-spacing: -0.7px;
+            color: Theme.text;
+            overflow: elide;
+        }
         if root.subtitle != "": Text {
             text: root.subtitle;
             font-size: 13px;
-            font-weight: 600;
             color: Theme.text-secondary;
-        }
-        Text {
-            text: root.title;
-            font-size: Theme.compact ? 28px : 32px;
-            font-weight: 700;
-            letter-spacing: -0.6px;
-            color: Theme.text;
+            overflow: elide;
         }
     }
     VerticalLayout {
-        alignment: end;
+        alignment: start;
+        padding-top: 4px;
         @children
+    }
+}
+
+// The name of a shelf, with a way to all of it.
+export component ShelfTitle inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> action;
+    callback clicked;
+    padding-top: 12px;
+    spacing: 12px;
+    Text {
+        text: root.text;
+        font-family: Theme.serif;
+        font-size: 21px;
+        font-weight: 700;
+        letter-spacing: -0.3px;
+        color: Theme.text;
+        horizontal-stretch: 1;
+        overflow: elide;
+    }
+    if root.action != "": Rectangle {
+        accessible-role: button;
+        accessible-label: root.action;
+        accessible-action-default => { root.clicked(); }
+        HorizontalLayout {
+            spacing: 3px;
+            Text {
+                text: root.action;
+                font-size: 13px;
+                font-weight: 600;
+                color: link.has-hover ? Theme.accent : Theme.text-secondary;
+                animate color { duration: Theme.fast; }
+                vertical-alignment: center;
+            }
+            Icon {
+                source: Icons.chevron-right;
+                size: 14px;
+                tint: link.has-hover ? Theme.accent : Theme.text-secondary;
+            }
+        }
+        link := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+        }
+        FocusRing { activated => { root.clicked(); } }
     }
 }
 
@@ -423,6 +494,7 @@ export component ThemeSwatch inherits VerticalLayout {
 
 // Quiet text button for secondary actions.
 export component GhostButton inherits Rectangle {
+    in property <bool> danger;
     in property <string> text;
     in property <image> icon;
     callback clicked;
@@ -459,7 +531,7 @@ export component GhostButton inherits Rectangle {
             text: root.text;
             font-size: 13px;
             font-weight: 600;
-            color: Theme.text;
+            color: root.danger ? Theme.danger : Theme.text;
             vertical-alignment: center;
         }
     }
@@ -546,9 +618,9 @@ export component Segmented inherits Rectangle {
     accessible-value: root.options[root.selected];
     accessible-action-default => { root.pick(Math.mod(root.selected + 1, root.options.length)); }
     width: root.options.length * root.slot + 4px;
-    height: 30px;
-    border-radius: 8px;
-    background: Theme.text.with-alpha(0.07);
+    height: 34px;
+    border-radius: 10px;
+    background: Theme.text.with-alpha(0.06);
 
     FocusRing {
         activated => { root.pick(Math.mod(root.selected + 1, root.options.length)); }
@@ -562,7 +634,7 @@ export component Segmented inherits Rectangle {
         y: 2px;
         width: root.slot;
         height: root.height - 4px;
-        border-radius: 6px;
+        border-radius: 8px;
         background: Theme.raised;
         drop-shadow-blur: 4px;
         drop-shadow-offset-y: 1px;
@@ -711,10 +783,10 @@ export component SearchField inherits Rectangle {
         input.select-all();
     }
 
-    height: 32px;
-    border-radius: 8px;
-    background: Theme.surface;
-    border-width: input.has-focus ? 2px : 1px;
+    height: 34px;
+    border-radius: 10px;
+    background: Theme.contrast ? Theme.surface : Theme.text.with-alpha(0.06);
+    border-width: input.has-focus ? 2px : Theme.contrast ? 1px : 0px;
     border-color: input.has-focus ? Theme.accent : Theme.separator;
     animate border-color { duration: Theme.fast; }
 
