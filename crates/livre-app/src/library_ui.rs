@@ -10,11 +10,12 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use livre_core::{
-    AppPaths, Book, FolderWatcher, Format, ImportOutcome, Library, Query, Sort, scan_folder,
+    AppPaths, Book, FolderWatcher, Format, ImportOutcome, KEEP_REMOVED_DAYS, Library, Query, Shelf,
+    Sort, Source, scan_folder,
 };
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel, Weak};
 
-use crate::{AppWindow, BookItem, CoverArt, HighlightRow};
+use crate::{AppWindow, BookItem, BookMenu, CoverArt, HighlightRow, RemovedBook};
 
 pub struct LibraryUi {
     lib: Library,
@@ -158,6 +159,8 @@ pub fn install(
         });
     }
 
+    install_book_actions(ui, &state);
+
     // Catch up with anything that changed in watched folders while Livre was closed.
     let folders = state.borrow().lib.watched_folders().unwrap_or_default();
     if folders.is_empty() {
@@ -167,6 +170,103 @@ pub fn install(
     }
 
     Ok(state)
+}
+
+/// The book menu, "Undo", and Settings → Recently removed.
+fn install_book_actions(ui: &AppWindow, state: &Shared) {
+    // Do something with a book, then show the library as it is now.
+    let with_book = {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        move |id: i32, act: &dyn Fn(&Library, &Book) -> livre_core::library::Result<()>| {
+            let ui = weak.upgrade()?;
+            let book = {
+                let s = state.borrow();
+                let done = s.lib.get(id.into()).and_then(|book| {
+                    if let Some(book) = &book {
+                        act(&s.lib, book)?;
+                    }
+                    Ok(book)
+                });
+                match done {
+                    Ok(book) => book?,
+                    Err(err) => {
+                        tracing::error!(%err, id, "could not change the book");
+                        ui.invoke_show_toast("That didn't work. Nothing was changed.".into());
+                        return None;
+                    }
+                }
+            };
+            refresh(&ui, &state);
+            Some((ui, book))
+        }
+    };
+
+    let menu = ui.global::<BookMenu>();
+    let act = with_book.clone();
+    menu.on_finish(move |id| {
+        act(id, &|lib, book| lib.set_finished(book.id));
+    });
+    let act = with_book.clone();
+    menu.on_unread(move |id| {
+        act(id, &|lib, book| lib.set_unread(book.id));
+    });
+    let act = with_book.clone();
+    menu.on_remove(move |id| {
+        if let Some((ui, book)) = act(id, &|lib, book| lib.remove(book.id).map(|_| ())) {
+            tracing::info!(id, "book removed");
+            let text = format!("Removed \u{201c}{}\u{201d}", shortened(&book.title, 42));
+            ui.invoke_show_undo(text.into(), id);
+        }
+    });
+    let st = state.clone();
+    menu.on_show_file(move |id| {
+        if let Ok(Some(book)) = st.borrow().lib.get(id.into()) {
+            show_in_folder(&book.file_path);
+        }
+    });
+    let act = with_book.clone();
+    ui.on_restore_book(move |id| {
+        if let Some((ui, book)) = act(id, &|lib, book| lib.restore(book.id).map(|_| ())) {
+            let text = format!(
+                "\u{201c}{}\u{201d} is back in your library",
+                shortened(&book.title, 42)
+            );
+            ui.invoke_show_toast(text.into());
+        }
+    });
+    ui.on_delete_book(move |id| {
+        let deleted = with_book(id, &|lib, book| lib.delete_removed(book.id).map(|_| ()));
+        if let Some((ui, book)) = deleted {
+            tracing::info!(id, "removed book deleted");
+            let text = format!("Deleted \u{201c}{}\u{201d}", shortened(&book.title, 42));
+            ui.invoke_show_toast(text.into());
+        }
+    });
+}
+
+/// At most `most` characters, cut at the end with an ellipsis.
+fn shortened(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(most - 1).collect();
+    format!("{}\u{2026}", cut.trim_end())
+}
+
+/// Open the file manager where `file` is, with it selected if that's possible.
+fn show_in_folder(file: &Path) {
+    let mut command = if cfg!(windows) {
+        let mut c = std::process::Command::new("explorer.exe");
+        c.arg("/select,").arg(file);
+        c
+    } else {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(file.parent().unwrap_or(file));
+        c
+    };
+    if let Err(err) = command.spawn() {
+        tracing::warn!(%err, "could not open the file manager");
+    }
 }
 
 impl LibraryUi {
@@ -193,7 +293,7 @@ impl LibraryUi {
         BookItem {
             id: book.id as i32,
             title: book.title.as_str().into(),
-            author: book.author.as_str().into(),
+            author: crate::quote::first_name_first(&book.author).into(),
             format: book.format.as_str().into(),
             has_cover: cover.is_some(),
             tint: cover
@@ -202,6 +302,7 @@ impl LibraryUi {
             cover: cover.map(|(img, _)| img).unwrap_or_default(),
             progress: book.progress as f32,
             is_new: book.last_opened_at.is_none(),
+            finished: book.finished,
         }
     }
 
@@ -217,7 +318,15 @@ fn refresh(ui: &AppWindow, state: &Shared) {
     let result = (|| -> livre_core::library::Result<()> {
         ui.set_library_count(s.lib.count()? as i32);
         let reading = s.lib.continue_reading(12)?;
-        let recent = s.lib.recently_added(16)?;
+        // What is being read has its place above.
+        let mut recent = s.lib.recently_added(40)?;
+        recent.retain(|b| b.last_opened_at.is_none());
+        recent.truncate(16);
+        let left = match reading.first() {
+            Some(book) => crate::stats::book_left(book.progress, s.lib.reading_speed(book.id)?),
+            None => None,
+        };
+        ui.set_hero_note(left.unwrap_or_default().into());
         let pdfs = s.lib.list(&Query {
             format: Some(Format::Pdf),
             ..Default::default()
@@ -248,6 +357,8 @@ fn refresh(ui: &AppWindow, state: &Shared) {
             .iter()
             .map(|p| p.to_string_lossy().as_ref().into())
             .collect();
+        let removed: Vec<RemovedBook> = s.lib.removed()?.iter().map(removed_row).collect();
+        ui.set_removed_books(ModelRc::new(VecModel::from(removed)));
         ui.set_watched_folders(ModelRc::new(VecModel::from(folders)));
         Ok(())
     })();
@@ -277,11 +388,37 @@ fn query_from_ui(ui: &AppWindow) -> Query {
             2 => Sort::Author,
             _ => Sort::Recent,
         },
-        format: match ui.get_filter() {
-            1 => Some(Format::Epub),
-            2 => Some(Format::Pdf),
-            _ => None,
+        shelf: match ui.get_filter() {
+            1 => Shelf::Unread,
+            2 => Shelf::Reading,
+            3 => Shelf::Finished,
+            _ => Shelf::All,
         },
+        format: None,
+    }
+}
+
+fn removed_row((book, removed_at): &(Book, i64)) -> RemovedBook {
+    let own_copy = book.source == Source::Import;
+    let days = (removed_at + KEEP_REMOVED_DAYS * 86_400 - chrono::Utc::now().timestamp()) / 86_400;
+    let mut detail = crate::quote::first_name_first(&book.author);
+    if !detail.is_empty() {
+        detail.push_str("   ·   ");
+    }
+    detail.push_str(&if !own_copy {
+        "Its file is still in your watched folder".to_string()
+    } else if days < 1 {
+        "Deleted within a day".to_string()
+    } else if days == 1 {
+        "Deleted in 1 day".to_string()
+    } else {
+        format!("Deleted in {days} days")
+    });
+    RemovedBook {
+        id: book.id as i32,
+        title: book.title.as_str().into(),
+        detail: detail.into(),
+        own_copy,
     }
 }
 
@@ -298,7 +435,7 @@ fn highlight_rows(books: &[(Book, Vec<livre_core::Annotation>)]) -> (Vec<Highlig
             title: book.title.as_str().into(),
             // With one book, the page's own heading has the count.
             detail: if books.len() == 1 {
-                book.author.as_str().into()
+                crate::quote::first_name_first(&book.author).into()
             } else if book.author.is_empty() {
                 count(notes.len()).into()
             } else {
@@ -349,10 +486,35 @@ fn shrink_cover(cover: &Image, width: u32, height: u32) -> Option<Image> {
     ))
 }
 
+const BACKDROP: (u32, u32) = (880, 330);
+
 /// Answer the covers' requests for a picture of their own size.
 fn install_cover_art(ui: &AppWindow) {
     /// Sizes kept; resizing the window asks for many that are never used again.
     const KEEP: usize = 300;
+    // Behind the big card: soft, so a small picture is enough.
+    let behind: RefCell<HashMap<PathBuf, Image>> = RefCell::default();
+    ui.global::<CoverArt>().on_backdrop(move |cover| {
+        let Some(path) = cover.path().map(Path::to_path_buf) else {
+            return cover;
+        };
+        if let Some(soft) = behind.borrow().get(&path) {
+            return soft.clone();
+        }
+        let soft = cover
+            .to_rgba8()
+            .and_then(|px| {
+                let size = (px.width(), px.height());
+                livre_render::quote::behind_text(px.as_bytes(), size, BACKDROP.0, BACKDROP.1)
+            })
+            .map_or(cover, |px| {
+                Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
+                    &px, BACKDROP.0, BACKDROP.1,
+                ))
+            });
+        behind.borrow_mut().insert(path, soft.clone());
+        soft
+    });
     let made: RefCell<HashMap<(PathBuf, i32, i32), Image>> = RefCell::default();
     ui.global::<CoverArt>()
         .on_sized(move |cover, width, height| {
@@ -540,12 +702,22 @@ fn backfill_pdfs_in_background(weak: Weak<AppWindow>, paths: AppPaths) {
         let Ok(lib) = Library::open(&paths) else {
             return;
         };
+        purge_removed(&lib);
         match lib.backfill_pdfs() {
             Ok(0) => {}
             Ok(_) => notify_ui(weak, None),
             Err(err) => tracing::warn!(%err, "PDF backfill failed"),
         }
     });
+}
+
+/// Delete what was removed long ago.
+fn purge_removed(lib: &Library) {
+    match lib.purge_removed() {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(n, "books removed long ago deleted"),
+        Err(err) => tracing::warn!(%err, "could not delete old removed books"),
+    }
 }
 
 /// Index watched folders in place and forget books whose files are gone.
@@ -562,6 +734,7 @@ fn sync_watched_in_background(weak: Weak<AppWindow>, paths: AppPaths, folders: V
                 tally.record(&file, outcome);
             }
         }
+        purge_removed(&lib);
         let pruned = lib.prune_missing().unwrap_or(0);
         // PDFs from before PDF support: covers, titles, authors.
         let backfilled = lib
@@ -648,6 +821,12 @@ mod tests {
         assert_eq!(tint_for("ab12"), tint_for("ab99"));
         let _ = tint_for("");
         let _ = tint_for("zz");
+    }
+
+    #[test]
+    fn long_titles_are_cut() {
+        assert_eq!(shortened("Émile", 5), "Émile");
+        assert_eq!(shortened("The Origin of Species", 11), "The Origin\u{2026}");
     }
 
     #[test]

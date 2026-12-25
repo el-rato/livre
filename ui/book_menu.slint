@@ -1,0 +1,158 @@
+// What can be done with a book: right click it, or the dots under its cover.
+import { Theme, Icons } from "theme.slint";
+import { Icon, KeyNav } from "components.slint";
+import { BookMenu } from "books.slint";
+
+struct MenuEntry {
+    action: int, // 0 open · 1 finished · 2 unread · 3 show the file · 4 remove
+    label: string,
+    icon: image,
+}
+
+export component BookMenuLayer inherits Rectangle {
+    callback read(int);
+    // The keyboard goes back to the page.
+    callback closed();
+
+    property <bool> open: BookMenu.open;
+    property <float> shown: open ? 1 : 0;
+    animate shown { duration: 130ms; easing: ease-out; }
+    property <int> pick: -1;
+    property <length> row-height: 34px;
+
+    property <MenuEntry> file: { action: 3, label: "Show in Folder", icon: Icons.folder };
+    property <MenuEntry> unread: { action: 2, label: "Mark as Unread", icon: Icons.circle };
+    property <MenuEntry> finished: { action: 1, label: "Mark as Finished", icon: Icons.check };
+    property <MenuEntry> remove: { action: 4, label: "Remove from Library", icon: Icons.trash };
+    property <MenuEntry> again: { action: 0, label: "Read Again", icon: Icons.book };
+    property <MenuEntry> start: { action: 0, label: "Start Reading", icon: Icons.book };
+    property <MenuEntry> resume: { action: 0, label: "Continue Reading", icon: Icons.book };
+    property <[MenuEntry]> when-finished: [again, unread, file, remove];
+    property <[MenuEntry]> when-new: [start, finished, file, remove];
+    property <[MenuEntry]> when-started: [resume, finished, unread, file, remove];
+    property <[MenuEntry]> entries: BookMenu.book.finished ? when-finished : BookMenu.book.is-new ? when-new : when-started;
+
+    function close() {
+        if (BookMenu.open) {
+            BookMenu.open = false;
+            KeyNav.covered = false;
+            root.closed();
+        }
+    }
+    function run(action: int) {
+        root.close();
+        if (action == 0) {
+            root.read(BookMenu.book.id);
+        } else if (action == 1) {
+            BookMenu.finish(BookMenu.book.id);
+        } else if (action == 2) {
+            BookMenu.unread(BookMenu.book.id);
+        } else if (action == 3) {
+            BookMenu.show-file(BookMenu.book.id);
+        } else {
+            BookMenu.remove(BookMenu.book.id);
+        }
+    }
+
+    visible: root.open || root.shown > 0;
+    changed open => {
+        if (root.open) {
+            root.pick = BookMenu.by-key ? 0 : -1;
+            KeyNav.covered = true;
+            keys.focus();
+        }
+    }
+
+    // A click elsewhere only closes the menu.
+    TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                root.close();
+            }
+        }
+        scroll-event(event) => { accept }
+    }
+    keys := FocusScope {
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if (event.text == Key.DownArrow || event.text == Key.Tab) {
+                root.pick = Math.mod(root.pick + 1, root.entries.length);
+            } else if (event.text == Key.UpArrow || event.text == Key.Backtab) {
+                root.pick = root.pick <= 0 ? root.entries.length - 1 : root.pick - 1;
+            } else if ((event.text == Key.Return || event.text == " ") && root.pick >= 0) {
+                root.run(root.entries[root.pick].action);
+            } else if (event.text == Key.Escape) {
+                root.close();
+            }
+            // Nothing behind the menu hears the keyboard.
+            accept
+        }
+    }
+
+    card := Rectangle {
+        width: 232px;
+        height: rows.preferred-height;
+        x: max(10px, min(BookMenu.x, root.width - self.width - 10px));
+        y: max(10px, min(BookMenu.y, root.height - self.height - 10px)) + (1 - root.shown) * -6px;
+        opacity: root.shown;
+        border-radius: 13px;
+        background: Theme.menu;
+        border-width: 1px;
+        border-color: Theme.contrast ? Theme.separator : Theme.dark ? #ffffff1f : #00000014;
+        drop-shadow-blur: 34px;
+        drop-shadow-offset-y: 12px;
+        drop-shadow-color: Theme.dark ? #00000090 : #00000038;
+        TouchArea { }
+
+        rows := VerticalLayout {
+            padding: 6px;
+            for entry[i] in root.entries: VerticalLayout {
+                // Removing is set apart from the rest.
+                if entry.action == 4: Rectangle {
+                    height: 11px;
+                    Rectangle {
+                        height: 1px;
+                        width: parent.width - 20px;
+                        background: Theme.separator;
+                    }
+                }
+                Rectangle {
+                    height: root.row-height;
+                    border-radius: 8px;
+                    background: i == root.pick ? (entry.action == 4 ? Theme.danger.with-alpha(0.14) : Theme.selection) : transparent;
+                    accessible-role: button;
+                    accessible-label: entry.label;
+                    accessible-action-default => { root.run(entry.action); }
+                    HorizontalLayout {
+                        padding-left: 11px;
+                        padding-right: 11px;
+                        spacing: 11px;
+                        Icon {
+                            source: entry.icon;
+                            size: 16px;
+                            tint: entry.action == 4 ? Theme.danger : Theme.text-secondary;
+                        }
+                        Text {
+                            text: entry.label;
+                            font-size: 13px;
+                            color: entry.action == 4 ? Theme.danger : Theme.text;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        changed has-hover => {
+                            if (self.has-hover) {
+                                root.pick = i;
+                            } else if (root.pick == i) {
+                                root.pick = -1;
+                            }
+                        }
+                        clicked => { root.run(entry.action); }
+                    }
+                }
+            }
+        }
+    }
+}

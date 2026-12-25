@@ -7,7 +7,7 @@ A native EPUB + PDF reader for **Windows and Linux**, in pure Rust (Slint). See 
 
 Get the latest build from the [Releases](../../releases) page.
 
-**Windows 10/11 (64-bit):** download `Livre-<version>-windows-x64.exe` and run it. It is a single self-contained file:
+**Windows 10/11 (64-bit):** download `Livre.exe` and run it. It is a single self-contained file:
 no installer, no runtime to install. The first time, Windows SmartScreen may warn about an unsigned app: choose
 *More info → Run anyway*.
 
@@ -77,7 +77,7 @@ CI runs all three on both Windows and Ubuntu.
 1. Bump `version` in the root `Cargo.toml`.
 2. Tag and push: `git tag v0.1.0` then `git push origin v0.1.0`.
 3. `.github/workflows/release.yml` tests and builds on both OSes, then publishes one GitHub Release with
-   `Livre-v0.1.0-windows-x64.exe`, `Livre-v0.1.0-linux-x64.tar.gz` and `SHA256SUMS.txt`, plus generated notes. Tags with a
+   `Livre.exe`, `Livre-v0.1.0-linux-x64.tar.gz` and `SHA256SUMS.txt`, plus generated notes. Tags with a
    hyphen (`v0.2.0-beta.1`) become pre-releases. Running the workflow by hand builds the packages as downloadable
    artifacts without releasing.
 

@@ -1,18 +1,103 @@
 import { SystemSettings } from "system.slint";
 import { Theme, ThemeMode, Icons } from "theme.slint";
 import { QuoteState } from "quote.slint";
-import { CardSurface, EmptyState, FocusRing, GhostButton, Icon, KeyNav, PageHeader, PageScroll, PrimaryButton, RowLine, ScrollBar, SearchField, Segmented, SettingsGroup, SettingsRow, ThemeSwatch } from "components.slint";
+import { CardSurface, EmptyState, FocusRing, GhostButton, Icon, KeyNav, PageHeader, PageScroll, PrimaryButton, RowLine, ScrollBar, SearchField, Segmented, SettingsGroup, SettingsRow, ShelfTitle, ThemeSwatch } from "components.slint";
 import { BookGrid, BookItem, BookRow, HeroCard } from "books.slint";
 import { AiSettings } from "ai.slint";
-import { GoalChip } from "stats.slint";
+import { GoalCard, GoalChip } from "stats.slint";
+
+// Home while the library is small: an invitation instead of an empty page.
+component AddBooksCard inherits CardSurface {
+    callback add-books;
+    callback add-folder;
+    property <bool> small: root.width < 600px;
+    height: root.small ? 176px : 148px;
+    border-radius: 20px;
+
+    // Three books, waiting to be real ones.
+    if !root.small: Rectangle {
+        x: 34px;
+        width: 128px;
+        height: 100px;
+        for tint[i] in [#2f6f8f, #b5542f, #3f7a55]: Rectangle {
+            x: i * 38px;
+            y: i == 1 ? 0px : 12px;
+            width: 60px;
+            height: 88px;
+            border-radius: 4px;
+            background: tint;
+            drop-shadow-blur: 10px;
+            drop-shadow-offset-y: 4px;
+            drop-shadow-color: #00000040;
+            Rectangle {
+                border-radius: 4px;
+                background: @linear-gradient(90deg, #00000030 0%, #ffffff2a 8%, #00000028 12%, #ffffff12 16%, #ffffff00 60%, #0000001f 100%);
+            }
+            Rectangle {
+                x: 18px;
+                y: 20px;
+                width: 30px;
+                height: 2px;
+                background: #fff3d6b0;
+            }
+            Rectangle {
+                x: 23px;
+                y: 27px;
+                width: 20px;
+                height: 2px;
+                background: #fff3d670;
+            }
+        }
+    }
+    VerticalLayout {
+        x: root.small ? 24px : 206px;
+        width: root.width - self.x - 24px;
+        alignment: center;
+        spacing: 4px;
+        Text {
+            text: "Fill your shelves";
+            font-family: Theme.serif;
+            font-size: 19px;
+            font-weight: 700;
+            color: Theme.text;
+        }
+        Text {
+            text: "Drag EPUB or PDF files onto this window, or let Livre follow a folder.";
+            font-size: 13px;
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 10px;
+            padding-top: 10px;
+            PrimaryButton {
+                icon: Icons.add;
+                text: "Add Books";
+                clicked => { root.add-books(); }
+            }
+            VerticalLayout {
+                alignment: center;
+                GhostButton {
+                    text: "Choose a Folder";
+                    clicked => { root.add-folder(); }
+                }
+            }
+        }
+    }
+}
 
 export component HomePage inherits Rectangle {
     in property <string> greeting;
     in property <[BookItem]> reading-books; // the first is the hero card
+    in property <string> hero-note;
     in property <[BookItem]> more-books; // the others
-    in property <[BookItem]> recent-books;
+    in property <[BookItem]> recent-books; // added, not opened yet
+    in property <int> library-count;
     in property <bool> active;
     callback browse-library;
+    callback add-books;
+    callback add-folder;
     callback show-stats;
     callback open(int);
 
@@ -27,47 +112,76 @@ export component HomePage inherits Rectangle {
         }
     }
 
+    property <length> content-width: root.width - 2 * Theme.page-padding;
+    // Room for today's goal beside the book.
+    property <bool> wide: root.content-width >= 800px;
+    property <length> hero-width: root.wide ? root.content-width - 256px - 20px : root.content-width;
+
     scroll := PageScroll {
         active: root.active;
 
         VerticalLayout {
             padding: Theme.page-padding;
+            padding-top: Theme.page-padding - 4px;
             alignment: start;
-            spacing: 18px;
+            spacing: 16px;
 
             PageHeader {
-                title: "Home";
-                subtitle: root.greeting;
-                GoalChip { clicked => { root.show-stats(); } }
+                title: root.greeting;
+                if !root.wide: GoalChip { clicked => { root.show-stats(); } }
             }
 
-            Text {
-                text: "Continue Reading";
-                font-size: 20px;
-                font-weight: 700;
-                color: Theme.text;
-            }
+            Rectangle {
+                height: root.wide ? 300px : root.reading-books.length > 0 ? 208px : 220px;
+                if root.reading-books.length > 0: HeroCard {
+                    x: 0;
+                    width: root.hero-width;
+                    page-active: root.active;
+                    book: root.reading-books[0];
+                    note: root.hero-note;
+                    focus-request: root.hero-request;
+                    leave-down => {
+                        if (root.more-books.length > 0) {
+                            root.more-request += 1;
+                        } else {
+                            root.recent-request += 1;
+                        }
+                    }
+                    open(id) => { root.open(id); }
+                }
+                if root.reading-books.length == 0: Rectangle {
+                    x: 0;
+                    width: root.hero-width;
+                    border-radius: 20px;
+                    background: Theme.surface;
 
-            if root.reading-books.length > 0: HeroCard {
-                page-active: root.active;
-                book: root.reading-books[0];
-                focus-request: root.hero-request;
-                leave-down => {
-                    if (root.more-books.length > 0) {
-                        root.more-request += 1;
-                    } else {
-                        root.recent-request += 1;
+                    EmptyState {
+                        icon: Icons.book;
+                        title: root.library-count > 0 ? "Pick your next book" : "Nothing in progress";
+                        message: root.library-count > 0
+                            ? "Open one and it will wait for you here."
+                            : "Books you're reading will appear here, right where you left off.";
+                        if root.library-count > 0: PrimaryButton {
+                            text: "Browse Library";
+                            clicked => { root.browse-library(); }
+                        }
                     }
                 }
-                open(id) => { root.open(id); }
+                if root.wide: GoalCard {
+                    x: root.content-width - self.width;
+                    width: 256px;
+                    clicked => { root.show-stats(); }
+                }
             }
+
+            if root.more-books.length > 0: ShelfTitle { text: "Also Reading"; }
             if root.more-books.length > 0: Rectangle {
                 height: shelf-more-books.height;
                 shelf-more-books := BookRow {
                     x: 0;
                     width: parent.width + Theme.page-padding;
                     books: root.more-books;
-                    card-width: 116px;
+                    card-width: Theme.compact ? 116px : 136px;
                     page-active: root.active;
                     focus-request: root.more-request;
                     leave-up => { root.hero-request += 1; }
@@ -76,29 +190,10 @@ export component HomePage inherits Rectangle {
                 }
             }
 
-            if root.reading-books.length == 0: Rectangle {
-                height: 220px;
-                border-radius: Theme.radius-large;
-                background: Theme.surface;
-
-                EmptyState {
-                    icon: Icons.book;
-                    title: "Nothing in progress";
-                    message: root.recent-books.length > 0
-                        ? "Open a book and it will wait for you here."
-                        : "Books you're reading will appear here, right where you left off.";
-                    PrimaryButton {
-                        text: "Browse Library";
-                        clicked => { root.browse-library(); }
-                    }
-                }
-            }
-
-            if root.recent-books.length > 0: Text {
-                text: "Recently Added";
-                font-size: 20px;
-                font-weight: 700;
-                color: Theme.text;
+            if root.recent-books.length > 0: ShelfTitle {
+                text: "New on Your Shelf";
+                action: "All Books";
+                clicked => { root.browse-library(); }
             }
             if root.recent-books.length > 0: Rectangle {
                 height: shelf-recent-books.height;
@@ -106,7 +201,7 @@ export component HomePage inherits Rectangle {
                     x: 0;
                     width: parent.width + Theme.page-padding;
                     books: root.recent-books;
-                    card-width: 116px;
+                    card-width: Theme.compact ? 116px : 136px;
                     page-active: root.active;
                     focus-request: root.recent-request;
                     leave-up => {
@@ -118,6 +213,12 @@ export component HomePage inherits Rectangle {
                     }
                     open(id) => { root.open(id); }
                 }
+            }
+
+            if root.library-count < 5: Rectangle { height: 2px; }
+            if root.library-count < 5: AddBooksCard {
+                add-books => { root.add-books(); }
+                add-folder => { root.add-folder(); }
             }
         }
     }
@@ -159,7 +260,7 @@ export component LibraryPage inherits Rectangle {
 
         PageHeader {
             padding-right: 14px;
-            title: "Library";
+            title: "All Books";
             subtitle: root.library-count == 0 ? "" : root.library-count == 1 ? "1 book" : root.library-count + " books";
             PrimaryButton {
                 icon: Icons.add;
@@ -172,7 +273,7 @@ export component LibraryPage inherits Rectangle {
             padding-right: 14px;
             spacing: 12px;
             SearchField {
-                width: 280px;
+                width: min(280px, root.width - 2 * Theme.page-padding - 510px);
                 placeholder: "Search title or author";
                 text <=> root.search;
                 edited => { root.query-changed(); }
@@ -182,7 +283,7 @@ export component LibraryPage inherits Rectangle {
             Rectangle { horizontal-stretch: 1; }
             Segmented {
                 name: "Show";
-                options: ["All", "EPUB", "PDF"];
+                options: ["All", "Unread", "Reading", "Finished"];
                 selected <=> root.filter;
                 changed => { root.query-changed(); }
             }
@@ -207,15 +308,15 @@ export component LibraryPage inherits Rectangle {
             HorizontalLayout {
                 Segmented {
                     name: "Show";
-                    slot: min(68px, (root.width - 2 * Theme.page-padding - 20px) / 6);
-                    options: ["All", "EPUB", "PDF"];
+                    slot: min(68px, (root.width - 2 * Theme.page-padding - 20px) / 7);
+                    options: ["All", "Unread", "Reading", "Finished"];
                     selected <=> root.filter;
                     changed => { root.query-changed(); }
                 }
                 Rectangle { horizontal-stretch: 1; }
                 Segmented {
                     name: "Sort by";
-                    slot: min(68px, (root.width - 2 * Theme.page-padding - 20px) / 6);
+                    slot: min(68px, (root.width - 2 * Theme.page-padding - 20px) / 7);
                     options: ["Recent", "Title", "Author"];
                     selected <=> root.sort;
                     changed => { root.query-changed(); }
@@ -246,8 +347,11 @@ export component LibraryPage inherits Rectangle {
         if root.library-count > 0 && root.books.length == 0: EmptyState {
             vertical-stretch: 1;
             icon: Icons.search;
-            title: "No matches";
-            message: "Nothing in your library matches \"" + root.search + "\".";
+            title: root.search != "" ? "No matches" : root.filter == 1 ? "Nothing unread" : root.filter == 2 ? "Nothing in progress" : "No finished books yet";
+            message: root.search != "" ? "Nothing here matches \"" + root.search + "\"."
+                : root.filter == 1 ? "You've opened every book you have."
+                : root.filter == 2 ? "Open a book and it will show up here."
+                : "Books you read to the last page land on this shelf.";
         }
 
         if root.books.length > 0: BookGrid {
@@ -476,7 +580,18 @@ export component HighlightsPage inherits Rectangle {
     }
 }
 
+// A book taken out of the library that can still come back.
+export struct RemovedBook {
+    id: int,
+    title: string,
+    detail: string,
+    own-copy: bool, // the file is Livre's own copy
+}
+
 export component SettingsPage inherits Rectangle {
+    in property <[RemovedBook]> removed-books;
+    callback restore-book(int);
+    callback delete-book(int);
     in property <[string]> watched-folders;
     callback theme-selected(ThemeMode);
     callback add-folder;
@@ -600,6 +715,30 @@ export component SettingsPage inherits Rectangle {
 
             AiSettings { }
             SystemSettings { }
+
+            if root.removed-books.length > 0: SettingsGroup {
+                title: "Recently removed";
+                footer: "Kept for 30 days with your place and highlights, then deleted. Files in watched folders are never deleted.";
+                for book[i] in root.removed-books: VerticalLayout {
+                    if i > 0: RowLine { }
+                    SettingsRow {
+                        title: book.title;
+                        detail: book.detail;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            if book.own-copy: GhostButton {
+                                text: "Delete Now";
+                                danger: true;
+                                clicked => { KeyNav.reset(); root.delete-book(book.id); }
+                            }
+                            GhostButton {
+                                text: "Restore";
+                                clicked => { KeyNav.reset(); root.restore-book(book.id); }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     ScrollBar {

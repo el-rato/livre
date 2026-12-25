@@ -91,7 +91,12 @@ pub struct Book {
     pub added_at: i64,
     pub last_opened_at: Option<i64>,
     pub progress: f64,
+    /// Read to the end, and not started again since.
+    pub finished: bool,
 }
+
+/// How long a removed book can be brought back.
+pub const KEEP_REMOVED_DAYS: i64 = 30;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ImportOutcome {
@@ -109,15 +114,42 @@ pub enum Sort {
     Author,
 }
 
+/// Books by how far they have been read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Shelf {
+    #[default]
+    All,
+    Unread,
+    Reading,
+    Finished,
+}
+
+impl Shelf {
+    fn clause(self) -> &'static str {
+        match self {
+            Self::All => "1",
+            Self::Unread => "last_opened_at IS NULL",
+            Self::Reading => READING,
+            Self::Finished => FINISHED,
+        }
+    }
+}
+
+/// A finished book is being read again once its progress goes back.
+const FINISHED: &str = "(finished_at IS NOT NULL AND progress >= 0.97)";
+const READING: &str = "(last_opened_at IS NOT NULL AND (finished_at IS NULL OR progress < 0.97))";
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Query {
     pub search: String,
     pub sort: Sort,
+    pub shelf: Shelf,
     pub format: Option<Format>,
 }
 
 const BOOK_COLUMNS: &str = "id, hash, format, title, author, file_path, source, cover_path, \
-                            added_at, last_opened_at, progress";
+                            added_at, last_opened_at, progress, \
+                            (finished_at IS NOT NULL AND progress >= 0.97)";
 
 fn book_from_row(r: &Row<'_>) -> rusqlite::Result<Book> {
     Ok(Book {
@@ -136,6 +168,7 @@ fn book_from_row(r: &Row<'_>) -> rusqlite::Result<Book> {
         added_at: r.get(8)?,
         last_opened_at: r.get(9)?,
         progress: r.get(10)?,
+        finished: r.get(11)?,
     })
 }
 
@@ -199,6 +232,14 @@ impl Library {
             )
             .optional()?;
         if let Some((id, existing_source, existing_path, title, author)) = existing {
+            // Added again after being removed: it comes back as it was.
+            let restored = source == Source::Import && self.restore(id)?;
+            let outcome = |lib: &Self| -> Result<ImportOutcome> {
+                match lib.get(id)? {
+                    Some(book) if restored => Ok(ImportOutcome::Added(book)),
+                    _ => Ok(ImportOutcome::Duplicate(id)),
+                }
+            };
             // Its file went missing and it's being added again: take this
             // copy, keeping the book's place, notes and progress.
             if source == Source::Import && !Path::new(&existing_path).exists() {
@@ -210,7 +251,7 @@ impl Library {
                     params![id, file_path.to_string_lossy(), size, mtime],
                 )?;
                 tracing::info!(id, %title, "missing book file restored");
-                return Ok(ImportOutcome::Duplicate(id));
+                return outcome(self);
             }
             // A watched file that moved or was touched: follow it.
             if source == Source::Watch
@@ -222,7 +263,7 @@ impl Library {
                     params![id, src_str, size, mtime],
                 )?;
             }
-            return Ok(ImportOutcome::Duplicate(id));
+            return outcome(self);
         }
 
         let meta = extract_metadata(format, src);
@@ -273,6 +314,7 @@ impl Library {
             added_at,
             last_opened_at: None,
             progress: 0.0,
+            finished: false,
         }))
     }
 
@@ -386,9 +428,11 @@ impl Library {
         };
         let pattern = format!("%{}%", escape_like(query.search.trim()));
         let format = query.format.map(Format::as_str);
+        let shelf = query.shelf.clause();
         let sql = format!(
             "SELECT {BOOK_COLUMNS} FROM books \
-             WHERE (?1 IS NULL OR format = ?1) \
+             WHERE removed_at IS NULL AND {shelf} \
+               AND (?1 IS NULL OR format = ?1) \
                AND (title LIKE ?2 ESCAPE '\\' OR author LIKE ?2 ESCAPE '\\') \
              ORDER BY {order}"
         );
@@ -402,26 +446,24 @@ impl Library {
     }
 
     pub fn continue_reading(&self, limit: usize) -> Result<Vec<Book>> {
-        self.select_where(
-            // A finished book comes back once it's being read again.
-            "last_opened_at IS NOT NULL AND (finished_at IS NULL OR progress < 0.97) \
-             ORDER BY last_opened_at DESC",
-            limit,
-        )
+        self.select_where(&format!("{READING} ORDER BY last_opened_at DESC"), limit)
     }
 
     pub(crate) fn select_where(&self, clause: &str, limit: usize) -> Result<Vec<Book>> {
-        let sql = format!("SELECT {BOOK_COLUMNS} FROM books WHERE {clause} LIMIT ?1");
+        let sql = format!(
+            "SELECT {BOOK_COLUMNS} FROM books WHERE removed_at IS NULL AND {clause} LIMIT ?1"
+        );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([limit as i64], book_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn count(&self) -> Result<usize> {
-        Ok(self
-            .conn
-            .query_row("SELECT COUNT(*) FROM books", [], |r| r.get::<_, i64>(0))?
-            as usize)
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM books WHERE removed_at IS NULL",
+            [],
+            |r| r.get::<_, i64>(0),
+        )? as usize)
     }
 
     pub fn mark_opened(&self, id: i64) -> Result<()> {
@@ -430,6 +472,104 @@ impl Library {
             params![id, now()],
         )?;
         Ok(())
+    }
+
+    /// Put a book on the finished shelf without reading it here.
+    pub fn set_finished(&self, id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE books SET finished_at = ?2, progress = 1, \
+             last_opened_at = COALESCE(last_opened_at, ?2) WHERE id = ?1",
+            params![id, now()],
+        )?;
+        Ok(())
+    }
+
+    /// As if it had never been opened: from the first page. Highlights stay.
+    pub fn set_unread(&self, id: i64) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM positions WHERE book_id = ?1", [id])?;
+        tx.execute(
+            "UPDATE books SET finished_at = NULL, progress = 0, last_opened_at = NULL \
+             WHERE id = ?1",
+            [id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Take a book out of the library. Its file, place and highlights are
+    /// kept until `purge_removed`, so `restore` brings back all of it.
+    pub fn remove(&self, id: i64) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE books SET removed_at = ?2 WHERE id = ?1 AND removed_at IS NULL",
+            params![id, now()],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Undo `remove`; false if the book wasn't removed.
+    pub fn restore(&self, id: i64) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE books SET removed_at = NULL WHERE id = ?1 AND removed_at IS NOT NULL",
+            [id],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Removed books that can still be brought back, latest first, with the
+    /// time they were removed.
+    pub fn removed(&self) -> Result<Vec<(Book, i64)>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {BOOK_COLUMNS}, removed_at FROM books \
+             WHERE removed_at IS NOT NULL ORDER BY removed_at DESC, id DESC"
+        ))?;
+        let rows = stmt.query_map([], |r| Ok((book_from_row(r)?, r.get(12)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Delete a removed book for good, with Livre's own copy of its file.
+    /// Files in watched folders are never touched, and those books only stay
+    /// hidden. False if there was nothing to delete.
+    pub fn delete_removed(&self, id: i64) -> Result<bool> {
+        let file: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT file_path FROM books \
+                 WHERE id = ?1 AND removed_at IS NOT NULL AND source = 'import'",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(file) = file.map(PathBuf::from) else {
+            return Ok(false);
+        };
+        // Only ever inside Livre's own folder.
+        if file.starts_with(self.paths.library()) {
+            match fs::remove_file(&file) {
+                Err(err) if err.kind() != io::ErrorKind::NotFound => {
+                    return Err(io_err(&file)(err));
+                }
+                _ => {}
+            }
+            // The author's folder, if that was the last book in it.
+            if let Some(dir) = file.parent().filter(|d| *d != self.paths.library()) {
+                let _ = fs::remove_dir(dir);
+            }
+        }
+        self.delete_row(id)?;
+        Ok(true)
+    }
+
+    /// Delete the books removed more than `KEEP_REMOVED_DAYS` ago.
+    pub fn purge_removed(&self) -> Result<usize> {
+        let before = now() - KEEP_REMOVED_DAYS * 24 * 3600;
+        let mut n = 0;
+        for (book, removed_at) in self.removed()? {
+            if removed_at < before && self.delete_removed(book.id)? {
+                n += 1;
+            }
+        }
+        Ok(n)
     }
 
     /// Remember where the reader is in a book. `progress` is 0..=1 through the whole book.
@@ -1052,6 +1192,116 @@ mod tests {
         lib.mark_opened(book.id).unwrap();
         assert_eq!(lib.continue_reading(10).unwrap()[0].id, book.id);
         assert_eq!(lib.recently_added(10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_removed_book_can_come_back_as_it_was() {
+        let (dir, lib) = library();
+        let p = dir.path().join("a.epub");
+        write_epub(&p, "A", "B", true);
+        let ImportOutcome::Added(book) = lib.import(&p).unwrap() else {
+            panic!()
+        };
+        let place: Locator = "epub:0:42".parse().unwrap();
+        lib.mark_opened(book.id).unwrap();
+        lib.save_position(book.id, &place, 0.4).unwrap();
+
+        assert!(lib.remove(book.id).unwrap());
+        assert!(!lib.remove(book.id).unwrap());
+        assert_eq!(lib.count().unwrap(), 0);
+        assert!(lib.list(&Query::default()).unwrap().is_empty());
+        assert!(lib.continue_reading(9).unwrap().is_empty());
+        assert!(lib.recently_added(9).unwrap().is_empty());
+        assert_eq!(lib.removed().unwrap()[0].0.id, book.id);
+        assert!(book.file_path.exists());
+
+        // Undone, or added again: the same book with the same place.
+        assert!(lib.restore(book.id).unwrap());
+        assert_eq!(lib.count().unwrap(), 1);
+        lib.remove(book.id).unwrap();
+        let ImportOutcome::Added(again) = lib.import(&p).unwrap() else {
+            panic!("not restored")
+        };
+        assert_eq!((again.id, again.progress), (book.id, 0.4));
+        assert_eq!(lib.position(book.id).unwrap(), Some(place));
+    }
+
+    #[test]
+    fn deleting_a_removed_book_deletes_only_our_copy() {
+        let (dir, lib) = library();
+        let p = dir.path().join("a.epub");
+        write_epub(&p, "A", "B", true);
+        let ImportOutcome::Added(book) = lib.import(&p).unwrap() else {
+            panic!()
+        };
+        // Not while it's in the library.
+        assert!(!lib.delete_removed(book.id).unwrap());
+        assert!(book.file_path.exists());
+        lib.remove(book.id).unwrap();
+        assert_eq!(lib.purge_removed().unwrap(), 0); // too early
+        lib.conn
+            .execute("UPDATE books SET removed_at = removed_at - 31 * 86400", [])
+            .unwrap();
+        assert_eq!(lib.purge_removed().unwrap(), 1);
+        assert!(!book.file_path.exists());
+        assert!(!book.cover_path.unwrap().exists());
+        assert!(p.exists());
+        assert!(lib.removed().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_removed_watched_book_stays_away_and_keeps_its_file() {
+        let (dir, lib) = library();
+        let p = dir.path().join("a.epub");
+        write_epub(&p, "A", "B", false);
+        let ImportOutcome::Added(book) = lib.index_in_place(&p).unwrap() else {
+            panic!()
+        };
+        lib.remove(book.id).unwrap();
+        assert!(!lib.delete_removed(book.id).unwrap());
+        // The next scan finds the file, but the book was sent away.
+        assert_eq!(
+            lib.index_in_place(&p).unwrap(),
+            ImportOutcome::Duplicate(book.id)
+        );
+        assert_eq!(lib.count().unwrap(), 0);
+        assert!(p.exists());
+        assert!(lib.restore(book.id).unwrap());
+        assert_eq!(lib.count().unwrap(), 1);
+    }
+
+    #[test]
+    fn shelves() {
+        let (dir, lib) = library();
+        let ids: Vec<i64> = ["A", "B", "C"]
+            .iter()
+            .map(|t| {
+                let p = dir.path().join(format!("{t}.epub"));
+                write_epub(&p, t, "X", false);
+                match lib.import(&p).unwrap() {
+                    ImportOutcome::Added(b) => b.id,
+                    ImportOutcome::Duplicate(_) => panic!(),
+                }
+            })
+            .collect();
+        let on = |shelf| -> Vec<i64> {
+            let q = Query {
+                shelf,
+                sort: Sort::Title,
+                ..Default::default()
+            };
+            lib.list(&q).unwrap().iter().map(|b| b.id).collect()
+        };
+        lib.mark_opened(ids[1]).unwrap();
+        lib.set_finished(ids[2]).unwrap();
+        assert_eq!(on(Shelf::All), ids);
+        assert_eq!(on(Shelf::Unread), [ids[0]]);
+        assert_eq!(on(Shelf::Reading), [ids[1]]);
+        assert_eq!(on(Shelf::Finished), [ids[2]]);
+        assert!(lib.get(ids[2]).unwrap().unwrap().finished);
+        lib.set_unread(ids[2]).unwrap();
+        assert_eq!(on(Shelf::Unread), [ids[0], ids[2]]);
+        assert!(!lib.get(ids[2]).unwrap().unwrap().finished);
     }
 
     #[test]

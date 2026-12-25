@@ -239,7 +239,8 @@
   (`--release` takes >30 min on the Linux laptop).
 - In-app updates (2026-12-24, 0.3.0): `update.rs` reads the latest release's `SHA256SUMS.txt` (not the API: 60 requests/hour per address), checks the download against it, swaps the running
   binary by rename (Windows: old one → `.old`, deleted at next start) and restarts. `Settings.updates.check` (on). Asset names in
-  release.yml must keep ending in `-linux-x64.tar.gz` (binary named `livre`) and `-windows-x64.exe`. Debug builds never check on their
+  release.yml must keep ending in `-linux-x64.tar.gz` (binary named `livre`) ; Windows is plain `Livre.exe` (user, 2026-12-26; version = first line of SHA256SUMS.txt, `# Livre <v>`; a
+  `-windows-x64.exe` copy stays while anyone runs ≤ 0.3.2, whose updater needs it). Debug builds never check on their
   own; `LIVRE_UPDATE_FROM=http://127.0.0.1:<port>` (serves `/latest/download/SHA256SUMS.txt` and `/download/v<version>/<file>`) tests the whole path.
 - Release profile (2026-12-24): `livre-app` at opt-level 1, 16 codegen units, no LTO (v0.3.0 took 77 min in CI). Keep hot pixel code out of
   `livre-app`: it belongs in `livre-render`.
@@ -249,6 +250,11 @@
   small credit at the bottom edge. **No book cover on the card**, no heavy bold, no pale gradients. `LIVRE_QUOTES=<dir>` saves samples.
 - Locked in (user, 2026-12-24): F11 or the top bar's button; full screen, no bars, footer or mouse reveal, text still selectable; Esc leaves.
   `ReaderState.locked-in`, `lock_in` in `reader.rs`. New reader chrome must follow `root.bars` / `panel-top`.
+- Removing books (2026-12-26): `Library::remove` only sets `removed_at` (migration v7); every list filters it. Undo in the toast (`show-undo`), Settings →
+  Recently removed, or adding the file again bring it back whole; `purge_removed` deletes after 30 days. Watched files are never deleted and stay hidden.
+- Library look (user, 2026-12-26: "still looks basic"): Literata for page titles and `ShelfTitle`s, quiet neutral `Theme.selection` (accent only on icons), blurred
+  cover behind the big card (`CoverArt.backdrop`), no book twice on Home, no NEW badges. Book actions live in `BookMenu` (right click, dots, Menu key; Delete
+  removes). Reader controls are floating `Island`s, not full-width bars. Test library: Project Gutenberg EPUBs with real covers show flaws the samples hide.
 - Main-thread stack: `raise_stack_limit` (Linux, 64 MB) + `/STACK` in build.rs (Windows): `AppWindow::init` needs >8 MB in debug builds.
 - The Linux laptop has 5.7 GB RAM and `/tmp` is RAM: no Livre binaries in `/tmp`; build with `-j 2` in a capped `systemd-run --user --scope`.
 - [ ] M2 EPUB reader (pushed, not merged) · M3 PDF · M4 Annotations · M5 Dict/Search/TTS · M6 Curl · M7 AI (built, needs a real key test) · M8 Stats (built) · M9 Ship (started) ← **next**

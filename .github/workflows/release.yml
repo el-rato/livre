@@ -1,6 +1,6 @@
 # Builds Livre for Windows and Linux and publishes them as one GitHub Release.
 # Trigger: push a version tag, e.g.  git tag v0.1.0 && git push origin v0.1.0
-#   Windows: Livre-<tag>-windows-x64.exe       (one self-contained exe)
+#   Windows: Livre.exe                         (one self-contained exe)
 #   Linux:   Livre-<tag>-linux-x64.tar.gz      (one binary + .desktop, icon, install.sh)
 name: Release
 
@@ -63,7 +63,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          cp target/release/livre.exe "dist/Livre-$VER-windows-x64.exe"
+          cp target/release/livre.exe dist/Livre.exe
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
@@ -92,8 +92,14 @@ jobs:
       - name: Checksums
         working-directory: dist
         run: |
-          sha256sum * > SHA256SUMS.txt
+          # Livre up to 0.3.2 can only update from the versioned name. Drop this
+          # copy once nobody runs those any more.
+          cp Livre.exe "Livre-$GITHUB_REF_NAME-windows-x64.exe"
+          # The updater reads the version from the first line.
+          { echo "# Livre ${GITHUB_REF_NAME#v}"; sha256sum *; } > ../sums
+          mv ../sums SHA256SUMS.txt
           cat SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
 
       - uses: actions/upload-artifact@v4
         if: github.ref_type != 'tag'
