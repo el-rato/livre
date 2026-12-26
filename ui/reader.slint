@@ -1,5 +1,6 @@
 // The immersive EPUB reader: pages slide sideways; controls fade in on mouse
 // movement and fade out after a moment of stillness.
+import { VoiceList, VoiceState } from "voices.slint";
 import { Theme, Icons } from "theme.slint";
 import { FocusRing, Icon, ScrollBar } from "components.slint";
 import { AiState, AiAnswer } from "ai.slint";
@@ -692,6 +693,7 @@ component BookmarkList inherits VerticalLayout {
 component AiAnswerView inherits VerticalLayout {
     in property <string> title;
     in property <AiAnswer> answer;
+    in property <int> slot; // for "Try Again"
     in property <bool> serif;
     spacing: 6px;
     if root.title != "": HorizontalLayout {
@@ -738,8 +740,84 @@ component AiAnswerView inherits VerticalLayout {
     if root.answer.error != "": Text {
         text: root.answer.error;
         font-size: 13px;
-        color: #E5484D;
+        color: ReaderState.colors.muted;
         wrap: word-wrap;
+    }
+    if root.answer.error != "": HorizontalLayout {
+        alignment: start;
+        TextButton {
+            text: "Try Again";
+            colors: ReaderState.colors;
+            clicked => { AiState.retry(root.slot); }
+        }
+    }
+}
+
+// The voices to choose from, in a card `above` the bottom edge.
+component VoiceSheet inherits Rectangle {
+    in property <length> above;
+    TouchArea {
+        clicked => { VoiceState.open = false; }
+        scroll-event(event) => { accept }
+    }
+    card := Rectangle {
+        width: min(400px, root.width - 28px);
+        height: min(root.height - root.above - 20px, 49px + list.preferred-height);
+        y: root.height - self.height - root.above;
+        border-radius: 18px;
+        clip: true;
+        background: ReaderState.colors.panel;
+        border-width: 1px;
+        border-color: ReaderState.colors.line;
+        drop-shadow-blur: 30px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000048;
+        TouchArea { }
+        Text {
+            x: 20px;
+            y: 14px;
+            text: "Voice";
+            font-family: Theme.serif;
+            font-size: 18px;
+            font-weight: 700;
+            color: ReaderState.colors.ink;
+        }
+        scroll := Flickable {
+            y: 48px;
+            height: parent.height - 49px;
+            viewport-width: self.width;
+            viewport-height: list.preferred-height;
+            list := VerticalLayout {
+                width: parent.width;
+                padding: 12px;
+                padding-top: 0px;
+                alignment: start;
+                VoiceList {
+                    ink: ReaderState.colors.ink;
+                    muted: ReaderState.colors.muted;
+                    accent: ReaderState.colors.accent;
+                }
+                HorizontalLayout {
+                    padding: 8px;
+                    padding-top: 10px;
+                    Text {
+                        text: "Natural voices speak English. They're downloaded once, then work offline.";
+                        font-size: 12px;
+                        color: ReaderState.colors.muted;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+        ScrollBar {
+            x: parent.width - 9px;
+            y: 48px;
+            offset: -scroll.viewport-y;
+            view: scroll.height;
+            content: scroll.viewport-height;
+            tint: ReaderState.colors.ink;
+            hint: true;
+        }
     }
 }
 
@@ -1083,6 +1161,10 @@ export component ReaderView inherits Rectangle {
             }
             if (event.modifiers.control && (event.text == "c" || event.text == "C") && ReaderState.popover != 0) {
                 ReaderState.copy-selection();
+                return accept;
+            }
+            if (event.text == Key.Escape && VoiceState.open) {
+                VoiceState.open = false;
                 return accept;
             }
             if (event.text == Key.Escape && AiState.recap-answer.visible) {
@@ -2330,6 +2412,15 @@ export component ReaderView inherits Rectangle {
                 }
             }
             IconButton {
+                icon: Icons.voice;
+                label: VoiceState.current;
+                tip: "Voice";
+                tip-above: true;
+                colors: ReaderState.colors;
+                active: VoiceState.open;
+                clicked => { VoiceState.open = !VoiceState.open; }
+            }
+            IconButton {
                 label: ReaderState.speech-rate-label;
                 tip: "Speed";
                 tip-above: true;
@@ -2351,6 +2442,13 @@ export component ReaderView inherits Rectangle {
                 clicked => { ReaderState.speech-stop(); }
             }
         }
+    }
+
+    // The voices, over the player.
+    if VoiceState.open: VoiceSheet {
+        width: root.width;
+        height: root.height;
+        above: root.bars ? 146px : 104px;
     }
 
     search-debounce := Timer {
@@ -2602,6 +2700,7 @@ export component ReaderView inherits Rectangle {
                     spacing: 10px;
                     AiAnswerView {
                         title: "In this sentence";
+                        slot: 0;
                         // The text is laid out below, line by line.
                         answer: {
                             visible: true,
@@ -2719,6 +2818,7 @@ export component ReaderView inherits Rectangle {
                 }
                 AiAnswerView {
                     answer: AiState.explain-answer;
+                    slot: 1;
                 }
             }
         }
@@ -2790,6 +2890,7 @@ export component ReaderView inherits Rectangle {
                 }
                 AiAnswerView {
                     answer: AiState.recap-answer;
+                    slot: 2;
                     serif: true;
                 }
                 if !AiState.recap-answer.busy && AiState.recap-answer.error == "": Text {

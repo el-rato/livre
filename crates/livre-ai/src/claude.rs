@@ -41,8 +41,8 @@ impl Claude {
     ) -> Result<Answer, AiError> {
         let model = Provider::Claude.model(prompt.feature);
         let effort = match prompt.feature {
-            Feature::Word | Feature::Explain(Level::Simpler) => BetaEffortLevel::Low,
-            Feature::Explain(_) | Feature::Sentence | Feature::Recap => BetaEffortLevel::Medium,
+            Feature::Explain(Level::Detailed) | Feature::Recap => BetaEffortLevel::Medium,
+            Feature::Word | Feature::Sentence | Feature::Explain(_) => BetaEffortLevel::Low,
         };
         let mut params = MessageCreateParams::new(
             model,

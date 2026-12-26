@@ -3525,7 +3525,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "livre-ai"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "anthropic",
  "blake3",
@@ -3542,7 +3542,7 @@ dependencies = [
 
 [[package]]
 name = "livre-app"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3570,11 +3570,12 @@ dependencies = [
  "ureq",
  "windows-registry",
  "winresource",
+ "zip",
 ]
 
 [[package]]
 name = "livre-core"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "blake3",
  "dirs",
@@ -3593,7 +3594,7 @@ dependencies = [
 
 [[package]]
 name = "livre-dict"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "rusqlite",
  "tempfile",
@@ -3604,7 +3605,7 @@ dependencies = [
 
 [[package]]
 name = "livre-epub"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "percent-encoding",
  "quick-xml 0.37.5",
@@ -3614,7 +3615,7 @@ dependencies = [
 
 [[package]]
 name = "livre-layout"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "fontique",
  "html5ever",
@@ -3627,7 +3628,7 @@ dependencies = [
 
 [[package]]
 name = "livre-pdf"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "hayro",
  "pdfium-render",
@@ -3638,7 +3639,7 @@ dependencies = [
 
 [[package]]
 name = "livre-render"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "image",
  "livre-epub",
@@ -3650,8 +3651,10 @@ dependencies = [
 
 [[package]]
 name = "livre-tts"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
+ "rustix 1.1.6",
+ "tempfile",
  "tracing",
  "windows 0.62.2",
  "windows-future 0.3.2",

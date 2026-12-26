@@ -246,7 +246,7 @@ pub fn ssml_with_marks(text: &str) -> (String, Vec<Range<usize>>) {
                 push_escaped(&mut out, &text[done..s]);
                 let _ = write!(out, "<mark name=\"{}\"/>", words.len());
                 push_escaped(&mut out, &text[s..i]);
-                words.push(word_core(text, s..i));
+                words.push(crate::word_core(text, s..i));
                 done = i;
                 start = None;
             }
@@ -256,22 +256,6 @@ pub fn ssml_with_marks(text: &str) -> (String, Vec<Range<usize>>) {
     push_escaped(&mut out, &text[done..]);
     out.push_str("</speak>");
     (out, words)
-}
-
-/// The word inside a whitespace-separated token, without the punctuation
-/// around it ("seconds." → "seconds"), as Windows reports words. A token that
-/// is all punctuation stays whole.
-fn word_core(text: &str, token: Range<usize>) -> Range<usize> {
-    let t = &text[token.clone()];
-    let Some(first) = t.find(char::is_alphanumeric) else {
-        return token;
-    };
-    let last = t
-        .char_indices()
-        .rev()
-        .find(|(_, c)| c.is_alphanumeric())
-        .map_or(t.len(), |(i, c)| i + c.len_utf8());
-    token.start + first..token.start + last
 }
 
 fn push_escaped(out: &mut String, text: &str) {

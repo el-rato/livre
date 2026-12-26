@@ -1,0 +1,185 @@
+// The voices for reading aloud: the list over the reader's player.
+import { Theme, Icons } from "theme.slint";
+import { FocusRing, Icon } from "components.slint";
+
+export struct VoiceRow {
+    id: string,
+    name: string,
+    detail: string,
+    ready: bool, // no download needed
+    size: string, // "60 MB"
+    progress: float, // of the download, 0..1; below 0: none
+    selected: bool,
+    playing: bool, // its sample
+    own: bool, // downloaded, can be deleted
+}
+
+export global VoiceState {
+    in-out property <[VoiceRow]> voices;
+    // The chosen one's name, for the player.
+    in-out property <string> current;
+    in-out property <string> error;
+    // Shown over the page.
+    in-out property <bool> open;
+    // Downloads it first if need be.
+    callback choose(string);
+    callback sample(string);
+    callback delete(string);
+}
+
+component RoundButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> name;
+    in property <color> ink;
+    in property <color> accent;
+    in property <bool> active;
+    callback clicked;
+    width: 32px;
+    height: 32px;
+    border-radius: 16px;
+    background: active ? accent.with-alpha(0.18) : ink.with-alpha(touch.has-hover ? 0.12 : 0.06);
+    animate background { duration: Theme.fast; }
+    accessible-role: button;
+    accessible-label: root.name;
+    accessible-action-default => { root.clicked(); }
+    Icon {
+        source: root.icon;
+        size: 14px;
+        tint: root.active ? root.accent : root.ink;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    FocusRing {
+        radius: 16px;
+        gap: 0px;
+        in-reader: true;
+        tint: root.accent;
+        activated => { root.clicked(); }
+    }
+}
+
+component VoiceLine inherits Rectangle {
+    in property <VoiceRow> voice;
+    in property <color> ink;
+    in property <color> muted;
+    in property <color> accent;
+    height: 54px;
+    border-radius: 10px;
+    background: touch.has-hover ? ink.with-alpha(0.05) : transparent;
+    accessible-role: button;
+    accessible-label: root.voice.name + ", " + root.voice.detail + (root.voice.selected ? ", chosen" : root.voice.ready ? "" : ", download " + root.voice.size);
+    accessible-action-default => { VoiceState.choose(root.voice.id); }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { VoiceState.choose(root.voice.id); }
+    }
+    FocusRing {
+        radius: 10px;
+        gap: 0px;
+        in-reader: true;
+        tint: root.accent;
+        activated => { VoiceState.choose(root.voice.id); }
+    }
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 10px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            RoundButton {
+                icon: root.voice.playing ? Icons.pause : Icons.play;
+                name: "Hear " + root.voice.name;
+                ink: root.ink;
+                accent: root.accent;
+                active: root.voice.playing;
+                clicked => { VoiceState.sample(root.voice.id); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Text {
+                text: root.voice.name;
+                font-size: 14px;
+                font-weight: root.voice.selected ? 600 : 400;
+                color: root.ink;
+                overflow: elide;
+            }
+            Text {
+                text: root.voice.detail;
+                font-size: 12px;
+                color: root.muted;
+                overflow: elide;
+            }
+        }
+        if root.voice.progress >= 0: VerticalLayout {
+            alignment: center;
+            spacing: 5px;
+            Text {
+                text: "Downloading " + Math.floor(root.voice.progress * 100) + "%";
+                font-size: 12px;
+                color: root.muted;
+                horizontal-alignment: right;
+            }
+            Rectangle {
+                width: 104px;
+                height: 4px;
+                border-radius: 2px;
+                background: root.ink.with-alpha(0.12);
+                Rectangle {
+                    x: 0;
+                    width: parent.width * root.voice.progress;
+                    border-radius: 2px;
+                    background: root.accent;
+                }
+            }
+        }
+        if root.voice.progress < 0 && !root.voice.ready: Text {
+            text: "Get · " + root.voice.size;
+            font-size: 12px;
+            font-weight: 600;
+            color: root.accent;
+            vertical-alignment: center;
+        }
+        if root.voice.own && !root.voice.selected: VerticalLayout {
+            alignment: center;
+            RoundButton {
+                icon: Icons.trash;
+                name: "Delete " + root.voice.name;
+                ink: root.muted;
+                accent: root.accent;
+                clicked => { VoiceState.delete(root.voice.id); }
+            }
+        }
+        if root.voice.selected: Icon {
+            source: Icons.check;
+            size: 17px;
+            tint: root.accent;
+        }
+    }
+}
+
+export component VoiceList inherits VerticalLayout {
+    in property <color> ink;
+    in property <color> muted;
+    in property <color> accent;
+    if VoiceState.error != "": HorizontalLayout {
+        padding: 8px;
+        Text {
+            text: VoiceState.error;
+            font-size: 12px;
+            color: root.muted;
+            wrap: word-wrap;
+        }
+    }
+    for voice in VoiceState.voices: VoiceLine {
+        voice: voice;
+        ink: root.ink;
+        muted: root.muted;
+        accent: root.accent;
+    }
+}

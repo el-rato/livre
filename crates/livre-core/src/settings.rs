@@ -90,6 +90,8 @@ pub struct ReaderPrefs {
     pub pdf_scroll: bool,
     /// Read-aloud speed (1 = normal).
     pub speech_rate: f32,
+    /// Who reads aloud: `natural:<name>`, or empty for the system's voice.
+    pub speech_voice: String,
 }
 
 impl Default for ReaderPrefs {
@@ -107,6 +109,7 @@ impl Default for ReaderPrefs {
             pdf_spread: true,
             pdf_scroll: false,
             speech_rate: 1.0,
+            speech_voice: String::new(),
         }
     }
 }

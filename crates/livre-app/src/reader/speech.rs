@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use livre_render::{Mark, MarkStyle};
-use livre_tts::{Event, Speaker};
+use livre_tts::{Event, Speaker, Voice};
 use slint::{ComponentHandle, TimerMode};
 
 use super::{Cmd, Msg, Pos, Reader, Shared, Worker, with_reader};
@@ -18,6 +18,8 @@ const RATES: [f32; 6] = [0.8, 1.0, 1.25, 1.5, 1.75, 2.0];
 const SLEEP: [u64; 4] = [0, 15, 30, 60];
 /// Roughly how much text is spoken at a time (bytes).
 const CHUNK: usize = 280;
+/// Natural voices take a moment to make the sound: less at a time.
+const NATURAL_CHUNK: usize = 160;
 
 /// Utterance ids, unique across books (a closed book's last events may
 /// still be on their way).
@@ -33,6 +35,7 @@ pub(super) enum SpeechCmd {
     /// Back or on by sentences.
     Skip(i32),
     Rate(f32),
+    Voice(Voice),
     /// From the speech thread.
     Event(u64, Event),
 }
@@ -50,6 +53,7 @@ pub(super) struct Speech {
     speaker: Option<Speaker>,
     reading: Option<Reading>,
     rate: f32,
+    voice: Option<Voice>,
 }
 
 impl Worker {
@@ -67,8 +71,8 @@ impl Worker {
     }
 
     /// The next piece to say from `from` in `section`: whole sentences, up to
-    /// about `CHUNK` bytes, never past a paragraph's end.
-    fn chunk_from(&mut self, section: usize, from: usize) -> Option<Range<usize>> {
+    /// about `most` bytes, never past a paragraph's end.
+    fn chunk_from(&mut self, section: usize, from: usize, most: usize) -> Option<Range<usize>> {
         let chapter = self.source.text_chapter(section)?;
         let text = &chapter.text;
         let skip_space = |mut i: usize| {
@@ -85,7 +89,7 @@ impl Worker {
         loop {
             let sentence = chapter.sentence_at(end);
             end = sentence.end.max(end + 1).min(text.len());
-            if end >= text.len() || end - start >= CHUNK || text[end..].starts_with('\n') {
+            if end >= text.len() || end - start >= most || text[end..].starts_with('\n') {
                 break;
             }
             let next = skip_space(end);
@@ -99,22 +103,44 @@ impl Worker {
 
     /// Say `section`'s text from `from`, or the next chapter's if this one
     /// is done; stop at the end of the book.
-    fn speak_from(&mut self, mut section: usize, mut from: usize) {
-        let chunk = loop {
-            if let Some(c) = self.chunk_from(section, from) {
-                break c;
+    fn speak_from(&mut self, section: usize, from: usize) {
+        self.speak_piece(section, from, false);
+    }
+
+    /// The next piece at or after `from`, in this chapter or a later one,
+    /// and its text. `None` at the end of the book.
+    fn piece(
+        &mut self,
+        mut section: usize,
+        mut from: usize,
+        most: usize,
+    ) -> Option<(usize, Range<usize>, String)> {
+        loop {
+            if let Some(chunk) = self.chunk_from(section, from, most) {
+                let text =
+                    self.source.text_chapter(section)?.text[chunk.clone()].replace('\n', " ");
+                return Some((section, chunk, text));
             }
-            if self.source.text_chapter(section + 1).is_none() {
-                self.stop_speech();
-                return;
-            }
+            self.source.text_chapter(section + 1)?;
             section += 1;
             from = 0;
+        }
+    }
+
+    /// `going_on`: straight after the piece before it.
+    fn speak_piece(&mut self, section: usize, from: usize, going_on: bool) {
+        let voice = self.speech.voice.clone().unwrap_or(Voice::System);
+        let natural = matches!(voice, Voice::Natural(_));
+        let most = match (natural, going_on) {
+            (false, _) => CHUNK,
+            (true, true) => NATURAL_CHUNK,
+            // One sentence, to begin soon.
+            (true, false) => 1,
         };
-        let Some(chapter) = self.source.chapter_ready(section) else {
+        let Some((section, chunk, text)) = self.piece(section, from, most) else {
+            self.stop_speech();
             return;
         };
-        let text = chapter.text[chunk.clone()].replace('\n', " ");
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let rate = f64::from(if self.speech.rate > 0.0 {
             self.speech.rate
@@ -127,7 +153,10 @@ impl Worker {
             chunk: chunk.clone(),
             word: None,
         });
-        self.speaker().speak(id, text, rate);
+        self.speaker().speak(id, text, rate, &voice);
+        if natural && let Some((_, _, next)) = self.piece(section, chunk.end, NATURAL_CHUNK) {
+            self.speaker().prepare(next, rate, &voice);
+        }
         (self.send)(Msg::Speech {
             on: true,
             paused: false,
@@ -218,9 +247,18 @@ impl Worker {
                 };
                 self.speak_from(section, target);
             }
-            SpeechCmd::Rate(rate) => {
-                self.speech.rate = rate;
-                // Say the current sentence again at the new speed.
+            SpeechCmd::Rate(_) | SpeechCmd::Voice(_) => {
+                let changed = match cmd {
+                    SpeechCmd::Rate(rate) => std::mem::replace(&mut self.speech.rate, rate) != rate,
+                    SpeechCmd::Voice(voice) => {
+                        self.speech.voice.replace(voice) != self.speech.voice
+                    }
+                    _ => false,
+                };
+                if !changed {
+                    return;
+                }
+                // Say the current sentence again, the new way.
                 if self.speech.reading.is_some()
                     && let Some((section, at)) = self.speech_spot()
                     && let Some(chapter) = self.source.text_chapter(section)
@@ -245,7 +283,7 @@ impl Worker {
                     }
                     Event::Finished => {
                         let (section, end) = (reading.section, reading.chunk.end);
-                        self.speak_from(section, end);
+                        self.speak_piece(section, end, true);
                     }
                     Event::Failed(text) => {
                         self.speech.reading = None;
@@ -319,17 +357,13 @@ pub(super) fn install(ui: &crate::AppWindow, reader: &Shared) {
     state.on_read_aloud(move || {
         let mut me = r.borrow_mut();
         me.close_popover();
-        let rate = me.prefs.speech_rate;
-        me.send(Cmd::Speech(SpeechCmd::Rate(rate)));
-        me.send(Cmd::Speech(SpeechCmd::Start));
+        me.start_speech();
     });
     let r = reader.clone();
     state.on_speak_selection(move || {
         let me = r.borrow();
         me.hide_popover();
-        let rate = me.prefs.speech_rate;
-        me.send(Cmd::Speech(SpeechCmd::Rate(rate)));
-        me.send(Cmd::Speech(SpeechCmd::Start));
+        me.start_speech();
     });
     let r = reader.clone();
     state.on_speech_toggle(move || {
@@ -374,6 +408,32 @@ fn rate_label(rate: f32) -> String {
 }
 
 impl Reader {
+    /// Another voice was chosen: go on with it, or begin if there was none.
+    pub(super) fn voice_chosen(&mut self, key: &str) {
+        let voice = crate::voices::voice(key, &self.paths);
+        let natural = matches!(voice, Voice::Natural(_));
+        self.update_prefs(|p| p.speech_voice = key.to_string());
+        self.send(Cmd::Speech(SpeechCmd::Voice(voice)));
+        if natural && std::mem::take(&mut self.read_with_next_voice) && self.session.is_some() {
+            if let Some(ui) = self.weak.upgrade() {
+                ui.global::<crate::VoiceState>().set_open(false);
+            }
+            self.begin_speech(); // the voice list has silenced its samples
+        }
+    }
+
+    fn start_speech(&self) {
+        crate::voices::hush();
+        self.begin_speech();
+    }
+
+    fn begin_speech(&self) {
+        let voice = crate::voices::voice(&self.prefs.speech_voice, &self.paths);
+        self.send(Cmd::Speech(SpeechCmd::Voice(voice)));
+        self.send(Cmd::Speech(SpeechCmd::Rate(self.prefs.speech_rate)));
+        self.send(Cmd::Speech(SpeechCmd::Start));
+    }
+
     pub(super) fn receive_speech(&mut self, on: bool, paused: bool, error: Option<String>) {
         let Some(ui) = self.weak.upgrade() else {
             return;
@@ -387,6 +447,19 @@ impl Reader {
             state.set_sleep_label("Off".into());
         }
         if let Some(text) = error {
+            // Without a voice on this computer, a natural one is the way out.
+            if cfg!(target_os = "linux")
+                && matches!(
+                    crate::voices::voice(&self.prefs.speech_voice, &self.paths),
+                    Voice::System
+                )
+            {
+                tracing::warn!(%text, "no system voice");
+                self.read_with_next_voice = true;
+                ui.global::<crate::VoiceState>().set_open(true);
+                ui.invoke_show_toast("This computer has no voice yet. Choose one here.".into());
+                return;
+            }
             ui.invoke_show_toast(text.into());
         }
     }

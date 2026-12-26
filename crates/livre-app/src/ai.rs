@@ -59,6 +59,8 @@ pub struct AiService {
     key_checked: bool,
     /// The provider in use.
     provider: Provider,
+    /// The last question in each slot, to ask it again.
+    last: [Option<(Feature, PromptInput, Option<i64>)>; 3],
     weak: Weak<AppWindow>,
     paths: AppPaths,
 }
@@ -99,6 +101,7 @@ pub fn install(ui: &AppWindow, paths: &AppPaths) {
             next: 0,
             key_checked: false,
             provider: current,
+            last: Default::default(),
             weak: ui.as_weak(),
             paths: paths.clone(),
         })
@@ -106,6 +109,24 @@ pub fn install(ui: &AppWindow, paths: &AppPaths) {
 
     let state = ui.global::<AiState>();
     show_prefs(&state, &prefs(paths));
+    state.on_retry(|slot| {
+        let slot = match slot {
+            0 => Slot::Word,
+            1 => Slot::Explain,
+            _ => Slot::Recap,
+        };
+        let asked = with(|s| match s.last[slot as usize].clone() {
+            Some((feature, input, book)) => {
+                s.ask(slot, feature, &input, book);
+                true
+            }
+            None => false,
+        });
+        // A recap that failed before anything was asked: gather it anew.
+        if asked == Some(false) && slot == Slot::Recap {
+            crate::reader::recap_again();
+        }
+    });
     let p = paths.clone();
     state.on_set_pref(move |which, on| {
         update_prefs(&p, |a| match which {
@@ -245,6 +266,7 @@ impl AiService {
 
     /// Ask for `feature` about `input`; the answer streams into `slot`.
     pub fn ask(&mut self, slot: Slot, feature: Feature, input: &PromptInput, book_id: Option<i64>) {
+        self.last[slot as usize] = Some((feature, input.clone(), book_id));
         self.next += 1;
         let token = self.next;
         self.live[slot as usize].store(token, Ordering::SeqCst);
@@ -267,6 +289,7 @@ impl AiService {
     /// Show `slot` as working before the request is ready (the text is
     /// still being gathered); drops any older answer.
     pub fn pending(&mut self, slot: Slot) {
+        self.last[slot as usize] = None;
         self.next += 1;
         self.live[slot as usize].store(self.next, Ordering::SeqCst);
         self.set_answer(slot, |a| {
@@ -279,6 +302,7 @@ impl AiService {
 
     /// Show an error in `slot` without asking anything.
     pub fn fail(&mut self, slot: Slot, text: &str) {
+        self.last[slot as usize] = None;
         self.live[slot as usize].store(0, Ordering::SeqCst);
         self.set_answer(slot, |a| {
             a.visible = true;

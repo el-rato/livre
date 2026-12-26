@@ -39,6 +39,7 @@ rustix = { version = "1", features = ["process"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.101"
+zip.workspace = true
 
 [build-dependencies]
 slint-build.workspace = true

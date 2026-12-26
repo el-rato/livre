@@ -1,6 +1,7 @@
 import { Theme, ThemeMode, Icons } from "theme.slint";
 import { Icon, KeyNav, RailTip, SidebarHeading, SidebarItem } from "components.slint";
 import { BookCover, BookItem, BookMenu, CoverArt, CoverZoom } from "books.slint";
+import { VoiceRow, VoiceState } from "voices.slint";
 import { BookMenuLayer } from "book_menu.slint";
 import { HighlightRow, HighlightsPage, HomePage, LibraryPage, PdfPage, RemovedBook, SettingsPage } from "pages.slint";
 import { AiState, AiAnswer, AiGloss } from "ai.slint";
@@ -10,7 +11,7 @@ import { ReaderView, ReaderState, TocItem, ReaderSwatch, ReaderColors, ThumbItem
 
 import { QuoteStudio, QuoteState, QuoteSwatch } from "quote.slint";
 
-export { BookMenu, RemovedBook, QuoteState, QuoteSwatch, SystemState, UpdateStep, HighlightRow, AiState, AiAnswer, AiGloss, StatBar, StatsState, Theme, ThemeMode, BookItem, CoverArt, ReaderState, TocItem, ReaderSwatch, ReaderColors, ThumbItem, ScrollPage, PageRect, NoteItem, DefineRow, SearchRow }
+export { VoiceRow, VoiceState, BookMenu, RemovedBook, QuoteState, QuoteSwatch, SystemState, UpdateStep, HighlightRow, AiState, AiAnswer, AiGloss, StatBar, StatsState, Theme, ThemeMode, BookItem, CoverArt, ReaderState, TocItem, ReaderSwatch, ReaderColors, ThumbItem, ScrollPage, PageRect, NoteItem, DefineRow, SearchRow }
 
 // Pages: 0 Home · 1 Library · 2 PDFs · 3 Highlights · 4 Settings · 5 Stats
 component PageHost inherits Rectangle {

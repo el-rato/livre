@@ -42,6 +42,8 @@ export global AiState {
     in-out property <int> explain-level;
 
     // 0 enabled · 1 word · 2 explain · 3 recap
+    // Ask the last question again: 0 word · 1 explain · 2 recap
+    callback retry(int);
     callback set-pref(int, bool);
     callback change-recap-days(int);
     callback set-provider(int);
