@@ -154,6 +154,12 @@ fn with<R>(f: impl FnOnce(&mut Voices) -> R) -> Option<R> {
 pub fn install(ui: &AppWindow, paths: &AppPaths) {
     // What a program that was closed halfway left behind.
     let _ = std::fs::remove_dir_all(dir(paths).join("spoken"));
+    // Engines from Livre 0.3.4 came without it.
+    if dir(paths).join(NATURAL_ENGINE).is_file()
+        && let Err(err) = add_runtime(&dir(paths).join("piper"))
+    {
+        tracing::warn!(%err, "could not add the C++ runtime");
+    }
     STATE.with(|s| {
         *s.borrow_mut() = Some(Voices {
             weak: ui.as_weak(),
@@ -425,6 +431,43 @@ fn get_voice(n: &Natural, dir: &Path, progress: &dyn Fn(f32)) -> Result<(), Stri
     fetch(&n.url(".onnx"), &dir.join(n.file()), n.model, &mut more)
 }
 
+/// Put Microsoft's C++ runtime beside the engine, which can't start without
+/// it: not every Windows has it.
+#[cfg(livre_vcruntime)]
+fn add_runtime(engine: &Path) -> std::io::Result<()> {
+    macro_rules! dll {
+        ($name:literal) => {
+            (
+                concat!($name, ".dll"),
+                include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".z")).as_slice(),
+            )
+        };
+    }
+    for (name, packed) in [
+        dll!("msvcp140"),
+        dll!("vcruntime140"),
+        dll!("vcruntime140_1"),
+    ] {
+        let to = engine.join(name);
+        if to.is_file() {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        flate2::read::ZlibDecoder::new(packed).read_to_end(&mut bytes)?;
+        // Aside and renamed, so there is never half a file.
+        let part = engine.join(format!("{name}.part"));
+        std::fs::write(&part, &bytes)?;
+        std::fs::rename(&part, &to)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(livre_vcruntime))]
+#[expect(clippy::unnecessary_wraps, reason = "the same as the one above")]
+fn add_runtime(_: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// Unpack beside its place and move it there whole.
 fn unpack_engine(archive: &Path, dir: &Path) -> std::io::Result<()> {
     let part = dir.join("engine.part");
@@ -437,6 +480,7 @@ fn unpack_engine(archive: &Path, dir: &Path) -> std::io::Result<()> {
         .map_err(std::io::Error::other)?;
     #[cfg(not(windows))]
     tar::Archive::new(flate2::read::GzDecoder::new(file)).unpack(&part)?;
+    add_runtime(&part.join("piper"))?;
     let _ = std::fs::remove_dir_all(dir.join("piper"));
     std::fs::rename(part.join("piper"), dir.join("piper"))?;
     std::fs::remove_dir_all(&part)

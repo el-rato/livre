@@ -1,3 +1,4 @@
 /target
 *.json.tmp
 /vendor/pdfium/
+/vendor/vcruntime/

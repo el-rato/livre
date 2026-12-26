@@ -27,3 +27,10 @@ done
 Without it the app still builds (with a warning) and reads PDFs with hayro. `LIVRE_PDFIUM_LIB` (or the older
 `LIVRE_PDFIUM_DLL`) points the build at a library somewhere else. The older flat layout (`vendor/pdfium/bin/pdfium.dll`)
 still works for Windows builds.
+
+## vcruntime
+
+Microsoft's C++ runtime (`msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`, x64), for Windows builds only. The
+natural voices' engine can't start without it and not every Windows has it, so Livre puts it beside the engine. Copy the
+three from Visual Studio's `VC\Redist\MSVC\<version>\x64\Microsoft.VC<n>.CRT` into `vendor/vcruntime/` (release.yml does).
+Without them the app still builds (with a warning), and the voices use the runtime installed in Windows, if any.

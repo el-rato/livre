@@ -17,6 +17,7 @@ fn main() {
         .join()
         .expect("Slint compiler thread panicked");
     embed_pdfium();
+    embed_vcruntime();
 
     // The generated main window code needs over 8 MB of stack in debug builds;
     // Windows gives 1 MB by default. (Linux: `raise_stack_limit` in main.rs.)
@@ -96,4 +97,36 @@ fn embed_pdfium() {
     println!("cargo::rustc-cfg=livre_pdfium");
     println!("cargo::rustc-env=LIVRE_PDFIUM_BUILD={build}");
     println!("cargo::rustc-env=LIVRE_PDFIUM_LEN={}", bytes.len());
+}
+
+/// Compress Microsoft's C++ runtime into OUT_DIR for `voices.rs`, and turn on
+/// `cfg(livre_vcruntime)`: the voice engine can't start without it, and not
+/// every Windows has it. From `vendor/vcruntime` (see vendor/README.md).
+fn embed_vcruntime() {
+    println!("cargo::rustc-check-cfg=cfg(livre_vcruntime)");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let vendor = Path::new("../../vendor/vcruntime");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let mut all = true;
+    for name in ["msvcp140", "vcruntime140", "vcruntime140_1"] {
+        let dll = vendor.join(format!("{name}.dll"));
+        println!("cargo::rerun-if-changed={}", dll.display());
+        let Ok(bytes) = std::fs::read(&dll) else {
+            all = false;
+            continue;
+        };
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        enc.write_all(&bytes).unwrap();
+        std::fs::write(out.join(format!("{name}.z")), enc.finish().unwrap())
+            .expect("writing the compressed C++ runtime");
+    }
+    if all {
+        println!("cargo::rustc-cfg=livre_vcruntime");
+    } else {
+        println!(
+            "cargo::warning=no C++ runtime in vendor/vcruntime: natural voices will need the one in Windows"
+        );
+    }
 }

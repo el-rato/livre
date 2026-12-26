@@ -97,10 +97,15 @@ mod pipe {
             (played.as_nanos() / 100) as i64
         }
 
-        pub fn ended(&mut self) -> bool {
-            self.child
-                .as_mut()
-                .is_none_or(|c| !matches!(c.try_wait(), Ok(None)))
+        /// Played to the end? An error if it couldn't be played.
+        pub fn ended(&mut self) -> Result<bool, String> {
+            match self.child.as_mut().map(Child::try_wait) {
+                Some(Ok(None)) => Ok(false),
+                Some(Ok(Some(status))) if !status.success() => {
+                    Err("Couldn't play sound. Is a speaker or headphones connected?".into())
+                }
+                _ => Ok(true),
+            }
         }
     }
 
@@ -197,9 +202,12 @@ mod win {
                 .map_or(0, |p| p.Duration)
         }
 
-        /// Over, or it never could be played.
-        pub fn ended(&mut self) -> bool {
-            self.ended.load(Ordering::SeqCst) || self.failed.load(Ordering::SeqCst)
+        /// Played to the end? An error if it couldn't be played.
+        pub fn ended(&mut self) -> std::result::Result<bool, String> {
+            if self.failed.load(Ordering::SeqCst) {
+                return Err("Couldn't play sound. Is a speaker or headphones connected?".into());
+            }
+            Ok(self.ended.load(Ordering::SeqCst))
         }
     }
 }
@@ -222,7 +230,7 @@ impl Player {
     pub fn position(&self) -> i64 {
         0
     }
-    pub fn ended(&mut self) -> bool {
-        true
+    pub fn ended(&mut self) -> Result<bool, String> {
+        Ok(true)
     }
 }
