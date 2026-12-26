@@ -84,6 +84,9 @@ pub struct ReaderPrefs {
     pub pdf_original: bool,
     /// Page view zoom, as a multiple of "fit".
     pub pdf_zoom: f32,
+    /// Page view: Livre picks the size, so that the print can be read. `None`:
+    /// never chosen (so not for those who had zoomed before this existed).
+    pub pdf_auto: Option<bool>,
     /// Page view: two pages side by side when the window is wide.
     pub pdf_spread: bool,
     /// Page view: one continuous scrolling list instead of page turns.
@@ -92,6 +95,12 @@ pub struct ReaderPrefs {
     pub speech_rate: f32,
     /// Who reads aloud: `natural:<name>`, or empty for the system's voice.
     pub speech_voice: String,
+}
+
+impl ReaderPrefs {
+    pub fn auto_zoom(&self) -> bool {
+        self.pdf_auto.unwrap_or(self.pdf_zoom == 1.0)
+    }
 }
 
 impl Default for ReaderPrefs {
@@ -106,6 +115,7 @@ impl Default for ReaderPrefs {
             page_turn: PageTurn::Curl,
             pdf_original: false,
             pdf_zoom: 1.0,
+            pdf_auto: None,
             pdf_spread: true,
             pdf_scroll: false,
             speech_rate: 1.0,

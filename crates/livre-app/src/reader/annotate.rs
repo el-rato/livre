@@ -10,10 +10,11 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use livre_core::{Annotation, AnnotationKind, HighlightColor, Library, Locator, NewAnnotation};
-use livre_layout::{Chapter, Rect};
+use livre_layout::Rect;
 use livre_render::{Mark, MarkStyle};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
+use super::text::PagedText;
 use super::{Cmd, Msg, Pos, Reader, Shared, Worker};
 use crate::{NoteItem, PageRect, ReaderState};
 
@@ -139,7 +140,7 @@ pub(super) struct NoteHit {
 pub(super) struct Notes {
     all: Vec<Annotation>,
     /// Where each highlight is (section, text range), once looked up.
-    placed: HashMap<i64, Option<(usize, Range<usize>)>>,
+    pub(super) placed: HashMap<i64, Option<(usize, Range<usize>)>>,
     pub(super) selection: Option<Selection>,
 }
 
@@ -183,12 +184,37 @@ fn find_text(text: &str, snapshot: &str, near: Range<usize>) -> Range<usize> {
         .min_by_key(|&i| i.abs_diff(near.start));
     match best {
         Some(i) => i..i + snapshot.len(),
-        None => clamp(near),
+        None => find_loose(text, snapshot, lo..hi, near.start).unwrap_or_else(|| clamp(near)),
     }
 }
 
+/// The same, by letters and digits alone: a PDF's two views break lines,
+/// hyphenate and space differently.
+fn find_loose(
+    text: &str,
+    snapshot: &str,
+    within: Range<usize>,
+    near: usize,
+) -> Option<Range<usize>> {
+    let letters = |s: &str| -> Vec<(usize, char)> {
+        let plain = s.char_indices().filter(|(_, c)| c.is_alphanumeric());
+        plain.collect()
+    };
+    let want: Vec<char> = letters(snapshot).into_iter().map(|l| l.1).collect();
+    let have = letters(text.get(within.clone())?);
+    if want.len() < 3 {
+        return None;
+    }
+    let (first, last) = have
+        .windows(want.len())
+        .filter(|w| w.iter().zip(&want).all(|(l, c)| l.1 == *c))
+        .map(|w| (w[0], w[w.len() - 1]))
+        .min_by_key(|(first, _)| (within.start + first.0).abs_diff(near))?;
+    Some(within.start + first.0..within.start + last.0 + last.1.len_utf8())
+}
+
 /// `range` grown to whole words at both ends.
-fn snap_to_words(chapter: &Chapter, range: Range<usize>) -> Range<usize> {
+fn snap_to_words(chapter: &dyn PagedText, range: Range<usize>) -> Range<usize> {
     if range.is_empty() {
         return range;
     }
@@ -213,7 +239,7 @@ fn snap_to_words(chapter: &Chapter, range: Range<usize>) -> Range<usize> {
 
 /// `sel` with one end (`first`, or the last) let go to follow the pointer.
 /// The word at the other end stays, so it can't be dragged away to nothing.
-fn grab(chapter: &Chapter, sel: &Selection, first: bool) -> Selection {
+fn grab(chapter: &dyn PagedText, sel: &Selection, first: bool) -> Selection {
     let range = snap_to_words(chapter, sel.range());
     let (kept, focus) = if first {
         let word = chapter.word_at(range.end.saturating_sub(1));
@@ -258,12 +284,33 @@ impl Worker {
             _ => start + a.text.len(),
         };
         let chapter = self.source.text_chapter(section)?;
-        Some((section, find_text(&chapter.text, &a.text, start..end)))
+        Some((section, find_text(chapter.text(), &a.text, start..end)))
     }
 
     /// Highlights and note markers on page `pos`, and where to click them.
     pub(super) fn marks(&mut self, pos: Pos) -> (Vec<Mark>, Vec<NoteHit>) {
-        let section = pos.0;
+        self.place_notes(pos.0);
+        match self.source.chapter_ready(pos.0) {
+            Some(chapter) => self.note_marks(chapter, pos),
+            None => Default::default(),
+        }
+    }
+
+    /// Marks on a page of the scrolling list.
+    pub(super) fn scroll_marks(&mut self, page: usize, width: u32, height: u32) -> Vec<Mark> {
+        self.place_notes(page);
+        let Some(text) = self.source.scroll_text(page, width, height) else {
+            return Vec::new();
+        };
+        let (mut marks, _) = self.note_marks(&text, (page, 0));
+        marks.extend(self.found_marks(&text, (page, 0)));
+        marks
+    }
+
+    /// Find this section's highlights in its text.
+    fn place_notes(&mut self, section: usize) {
+        // Has it at hand from here on, too.
+        self.source.text_chapter(section);
         let unplaced: Vec<Annotation> = self
             .notes
             .all
@@ -279,11 +326,12 @@ impl Worker {
             let at = self.placement(&a);
             self.notes.placed.insert(a.id, at);
         }
+    }
+
+    fn note_marks(&self, chapter: &dyn PagedText, pos: Pos) -> (Vec<Mark>, Vec<NoteHit>) {
+        let section = pos.0;
         let mut marks = Vec::new();
         let mut hits = Vec::new();
-        let Some(chapter) = self.source.chapter_ready(section) else {
-            return (marks, hits);
-        };
         let page = chapter.page_range(pos.1);
         let dark = luma(self.theme.background) < 128.0;
         for a in &self.notes.all {
@@ -311,9 +359,8 @@ impl Worker {
             let mut hit_rects = rects;
             // A note: a dot in the right margin, by the highlight's first line.
             if !a.note.trim().is_empty() && range.start >= page.start {
-                let margin = chapter.origin.0;
                 let size = 8.0;
-                let x = chapter.viewport.width - margin + (margin * 0.4).min(18.0) - size / 2.0;
+                let x = chapter.dot_x(pos.1, &first) - size / 2.0;
                 let dot = Rect {
                     x,
                     y: first.y + (first.h - size) / 2.0,
@@ -339,7 +386,7 @@ impl Worker {
                 rects: hit_rects,
                 lines,
                 color: a.color,
-                around: context_around(&chapter.text, range.clone()),
+                around: context_around(chapter.text(), range.clone()),
             });
         }
         (marks, hits)
@@ -385,7 +432,7 @@ impl Worker {
             rects: chapter.range_rects(pos.1, range.clone()),
             text: chapter.slice(range.clone()).to_string(),
             around: if done {
-                context_around(&chapter.text, range)
+                context_around(chapter.text(), range)
             } else {
                 Around::default()
             },
@@ -1153,6 +1200,14 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_a_highlight_from_the_other_view() {
+        let text = "One. The hy-\nphenated word is\nhere. Two.";
+        let found = find_text(text, "hyphenated word is here", 0..5);
+        assert_eq!(&text[found], "hy-\nphenated word is\nhere");
+        assert_eq!(find_text("abc", "not there", 1..2), 1..2);
+    }
 
     #[test]
     fn finds_moved_text_nearest_its_old_place() {

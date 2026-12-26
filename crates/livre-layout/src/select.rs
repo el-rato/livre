@@ -193,43 +193,6 @@ impl Chapter {
         start..end.max(start)
     }
 
-    /// The word around `offset` (letters, digits, apostrophes and inner
-    /// hyphens).
-    pub fn word_at(&self, offset: usize) -> Range<usize> {
-        let text = &self.text;
-        let offset = floor_char(text, offset.min(text.len()));
-        let is_word = |c: char| c.is_alphanumeric() || matches!(c, '\'' | '’' | '-' | '\u{2010}');
-        let start = text[..offset]
-            .char_indices()
-            .rev()
-            .take_while(|&(_, c)| is_word(c))
-            .last()
-            .map_or(offset, |(i, _)| i);
-        let end = text[offset..]
-            .char_indices()
-            .take_while(|&(_, c)| is_word(c))
-            .last()
-            .map_or(offset, |(i, c)| offset + i + c.len_utf8());
-        // No hyphens or apostrophes hanging off the ends.
-        let word = &text[start..end];
-        let trim = |c: char| !c.is_alphanumeric();
-        let lead = word.len() - word.trim_start_matches(trim).len();
-        let tail = word.len() - word.trim_end_matches(trim).len();
-        (start + lead)..(end - tail).max(start + lead)
-    }
-
-    /// The paragraph around `offset`, without the spaces at its ends.
-    pub fn paragraph_at(&self, offset: usize) -> Range<usize> {
-        let text = &self.text;
-        let offset = floor_char(text, offset.min(text.len()));
-        let start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
-        let end = text[offset..].find('\n').map_or(text.len(), |i| offset + i);
-        let s = &text[start..end];
-        let lead = s.len() - s.trim_start().len();
-        let len = s.trim().len();
-        (start + lead)..(start + lead + len)
-    }
-
     /// The part of page `page` its text covers: the full column width, from
     /// the first line to the last. `None` on a page without text.
     pub fn text_box(&self, page: usize) -> Option<Rect> {
@@ -245,33 +208,86 @@ impl Chapter {
         })
     }
 
-    /// The sentence around `offset`: from after the previous sentence end
-    /// (or paragraph break) to the next.
+    /// The word around `offset`.
+    pub fn word_at(&self, offset: usize) -> Range<usize> {
+        word_at(&self.text, offset)
+    }
+
+    /// The paragraph around `offset`, without the spaces at its ends.
+    pub fn paragraph_at(&self, offset: usize) -> Range<usize> {
+        paragraph_at(&self.text, offset)
+    }
+
+    /// The sentence around `offset`.
     pub fn sentence_at(&self, offset: usize) -> Range<usize> {
-        let text = &self.text;
-        let offset = floor_char(text, offset.min(text.len()));
-        let ends = |c: char| matches!(c, '.' | '!' | '?' | '\n' | '…');
-        let start = text[..offset]
-            .char_indices()
-            .rev()
-            .find(|&(_, c)| ends(c))
-            .map_or(0, |(i, c)| i + c.len_utf8());
-        let end = text[offset..]
-            .char_indices()
-            .find(|&(_, c)| ends(c))
-            .map_or(text.len(), |(i, c)| offset + i + c.len_utf8());
-        let s = &text[start..end];
-        let lead = s.len() - s.trim_start().len();
-        (start + lead)..end.max(start + lead)
+        sentence_at(&self.text, offset)
     }
 
     /// `range` of the chapter text, cut back to character boundaries.
     pub fn slice(&self, range: Range<usize>) -> &str {
-        let text = &self.text;
-        let a = floor_char(text, range.start.min(text.len()));
-        let b = floor_char(text, range.end.min(text.len())).max(a);
-        &text[a..b]
+        slice(&self.text, range)
     }
+}
+
+/// The word around `offset` (letters, digits, apostrophes and inner
+/// hyphens).
+pub fn word_at(text: &str, offset: usize) -> Range<usize> {
+    let offset = floor_char(text, offset.min(text.len()));
+    let is_word = |c: char| c.is_alphanumeric() || matches!(c, '\'' | '’' | '-' | '\u{2010}');
+    let start = text[..offset]
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| is_word(c))
+        .last()
+        .map_or(offset, |(i, _)| i);
+    let end = text[offset..]
+        .char_indices()
+        .take_while(|&(_, c)| is_word(c))
+        .last()
+        .map_or(offset, |(i, c)| offset + i + c.len_utf8());
+    // No hyphens or apostrophes hanging off the ends.
+    let word = &text[start..end];
+    let trim = |c: char| !c.is_alphanumeric();
+    let lead = word.len() - word.trim_start_matches(trim).len();
+    let tail = word.len() - word.trim_end_matches(trim).len();
+    (start + lead)..(end - tail).max(start + lead)
+}
+
+/// The paragraph around `offset`, without the spaces at its ends.
+pub fn paragraph_at(text: &str, offset: usize) -> Range<usize> {
+    let offset = floor_char(text, offset.min(text.len()));
+    let start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[offset..].find('\n').map_or(text.len(), |i| offset + i);
+    let s = &text[start..end];
+    let lead = s.len() - s.trim_start().len();
+    let len = s.trim().len();
+    (start + lead)..(start + lead + len)
+}
+
+/// The sentence around `offset`: from after the previous sentence end
+/// (or paragraph break) to the next.
+pub fn sentence_at(text: &str, offset: usize) -> Range<usize> {
+    let offset = floor_char(text, offset.min(text.len()));
+    let ends = |c: char| matches!(c, '.' | '!' | '?' | '\n' | '…');
+    let start = text[..offset]
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| ends(c))
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    let end = text[offset..]
+        .char_indices()
+        .find(|&(_, c)| ends(c))
+        .map_or(text.len(), |(i, c)| offset + i + c.len_utf8());
+    let s = &text[start..end];
+    let lead = s.len() - s.trim_start().len();
+    (start + lead)..end.max(start + lead)
+}
+
+/// `range` of the chapter text, cut back to character boundaries.
+pub fn slice(text: &str, range: Range<usize>) -> &str {
+    let a = floor_char(text, range.start.min(text.len()));
+    let b = floor_char(text, range.end.min(text.len())).max(a);
+    &text[a..b]
 }
 
 /// Right edge of a line's last glyph run.

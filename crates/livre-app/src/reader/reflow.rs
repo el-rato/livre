@@ -11,13 +11,14 @@ use std::path::{Path, PathBuf};
 use livre_core::Locator;
 use livre_epub::EpubBook;
 use livre_epub::write::{NewBook, NewTocEntry, build_epub};
-use livre_layout::{Chapter, ReadingStyle, Viewport};
+use livre_layout::{ReadingStyle, Viewport};
 use livre_pdf::PdfDocument;
 use livre_pdf::figures::reflow_document;
 use livre_pdf::reflow::page_anchor;
 use livre_render::{Mark, Theme};
 
 use super::epub::EpubSource;
+use super::text::PagedText;
 use super::{Labels, PageBuf, PageSource, Pos};
 
 /// Bump when reflow output changes, so cached books are rebuilt.
@@ -227,11 +228,11 @@ impl PageSource for ReflowSource {
         self.epub.render_marked(pos, marks)
     }
 
-    fn text_chapter(&mut self, section: usize) -> Option<&Chapter> {
+    fn text_chapter(&mut self, section: usize) -> Option<&dyn PagedText> {
         self.epub.text_chapter(section)
     }
 
-    fn chapter_ready(&self, section: usize) -> Option<&Chapter> {
+    fn chapter_ready(&self, section: usize) -> Option<&dyn PagedText> {
         self.epub.chapter_ready(section)
     }
 

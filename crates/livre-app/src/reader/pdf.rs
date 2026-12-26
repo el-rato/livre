@@ -5,20 +5,26 @@
 //!   reader's own margins, so text is as large as the window allows.
 //! - Wide windows show two pages side by side with a shadow at the spine
 //!   (the first page alone, like a cover).
+//! - Where that would make the print too small to read (`READABLE`), a page
+//!   is shown larger by itself, unless the reader chose a size.
 //! - Zoom past "fit" shows one page per screen at a time, split into
 //!   overlapping screens that turn like pages.
 //! - Pages are recoloured for the reading theme, with a little extra weight
 //!   in thin antialiased text so it reads like print.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use livre_core::Locator;
-use livre_layout::{ReadingStyle, Viewport};
+use livre_layout::{ReadingStyle, Rect, Viewport};
 use livre_pdf::figures::figure_regions;
 use livre_pdf::reflow::{PageText, Region};
+use livre_pdf::words::{PageWords, page_words};
 use livre_pdf::{OutlineEntry, PageImage, PdfDocument};
-use livre_render::Theme;
+use livre_render::{Mark, Theme, mark_over};
 
+use super::text::{PagedText, PrintedText, Shown};
 use super::{Labels, PageBuf, PageSource, Place, Pos};
 
 /// Page margins in logical px: sides, top, bottom (the footer sits in it).
@@ -33,6 +39,15 @@ const SPREAD_MIN: f32 = 0.85;
 const OVERLAP: f32 = 0.1;
 /// Most zoom past "fit" there is, as a multiple of fit.
 pub const MAX_ZOOM: f32 = 4.0;
+/// "Zoom" that leaves the size to us.
+pub const AUTO: f32 = 0.0;
+/// Print smaller than this (logical px, the size of the type) is shown
+/// larger, about `COMFORTABLE`.
+const READABLE: f32 = 12.0;
+const COMFORTABLE: f32 = 15.5;
+/// Pages sampled for the size of the print, and texts of pages kept.
+const SIZE_SAMPLES: usize = 7;
+const KEEP_TEXTS: usize = 24;
 /// Antialiasing gamma for ink: below 1 thickens thin, light strokes.
 const INK_GAMMA: f32 = 0.8;
 /// Pages sampled to find where the text sits.
@@ -51,16 +66,37 @@ pub struct PdfSource {
     /// Where the text sits on most pages.
     trim: Frac,
     /// Pages with ink outside `trim` (covers, plates): shown whole.
-    untrimmed: HashMap<usize, bool>,
+    untrimmed: RefCell<HashMap<usize, bool>>,
+    /// Size of the type most text is set in, points; `None` without text.
+    type_size: Option<f32>,
+    /// Where the words are on pages lately asked for.
+    words: RefCell<HashMap<usize, Rc<PageWords>>>,
+    /// The same for what's shown together, by its first page.
+    texts: HashMap<usize, PrintedText>,
+    /// Each page's plain text, once it was searched.
+    plain: HashMap<usize, Rc<str>>,
     /// Photos per page (points), spared when a theme recolours the page.
     photos: HashMap<usize, Vec<Region>>,
     /// Canvas (the whole reading area) in device pixels.
     canvas: (u32, u32),
     scale: f32,
+    /// The zoom asked for (or `AUTO`), and what that comes to.
+    asked: f32,
     zoom: f32,
     spread_allowed: bool,
     spread: bool,
     theme: Theme,
+}
+
+/// Which part of a rendered page (from `x`, `y`) goes where on the canvas.
+#[derive(Clone, Copy, Debug)]
+struct Placed {
+    x: i64,
+    y: i64,
+    w: i64,
+    h: i64,
+    dx: i64,
+    dy: i64,
 }
 
 /// Where page content goes on the canvas, device px.
@@ -79,11 +115,13 @@ impl PdfSource {
         let typical = typical_size(&doc);
         let started = std::time::Instant::now();
         let trim = find_trim(&doc);
+        let type_size = type_size(&doc);
         tracing::info!(
             backend = doc.backend_name(),
             pages = doc.page_count(),
             outline = outline.len(),
             ?trim,
+            ?type_size,
             trim_took = ?started.elapsed(),
             "PDF opened"
         );
@@ -93,10 +131,15 @@ impl PdfSource {
             outline,
             typical,
             trim,
-            untrimmed: HashMap::new(),
+            untrimmed: RefCell::default(),
+            type_size,
+            words: RefCell::default(),
+            texts: HashMap::new(),
+            plain: HashMap::new(),
             photos: HashMap::new(),
             canvas: (0, 0),
             scale: 1.0,
+            asked: 1.0,
             zoom: 1.0,
             spread_allowed: true,
             spread: false,
@@ -141,28 +184,28 @@ impl PdfSource {
 
     /// Whether `page` keeps all its ink inside the book's trim box.
     /// Checked once per page on a small render.
-    fn trims(&mut self, page: usize) -> bool {
+    fn trims(&self, page: usize) -> bool {
         if self.trim == WHOLE {
             return true;
         }
-        if let Some(&whole) = self.untrimmed.get(&page) {
+        if let Some(&whole) = self.untrimmed.borrow().get(&page) {
             return !whole;
         }
         let whole = match self.doc.render_to_fit(page, 200, 200) {
             Ok(img) => ink_outside(&img, self.trim),
             Err(_) => false,
         };
-        self.untrimmed.insert(page, whole);
+        self.untrimmed.borrow_mut().insert(page, whole);
         !whole
     }
 
     /// The part of `page` we show, as fractions of it.
-    fn crop(&mut self, page: usize) -> Frac {
+    fn crop(&self, page: usize) -> Frac {
         if self.trims(page) { self.trim } else { WHOLE }
     }
 
     /// The cropped page's size in points.
-    fn crop_size(&mut self, page: usize) -> (f32, f32) {
+    fn crop_size(&self, page: usize) -> (f32, f32) {
         let (w, h) = self.doc.page_size(page).unwrap_or(self.typical);
         let c = self.crop(page);
         ((c[2] - c[0]) * w, (c[3] - c[1]) * h)
@@ -181,7 +224,7 @@ impl PdfSource {
 
     /// Scale for `page`: fit, times zoom (one page only), but never wider
     /// than the body.
-    fn page_scale(&mut self, page: usize) -> f32 {
+    fn page_scale(&self, page: usize) -> f32 {
         let size = self.crop_size(page);
         let fit = self.fit(size);
         if self.spread || self.zoom <= 1.0 {
@@ -192,21 +235,23 @@ impl PdfSource {
     }
 
     /// The zoom actually in effect (it stops where the page fills the width).
-    fn effective_zoom(&mut self, page: usize) -> f32 {
+    fn effective_zoom(&self, page: usize) -> f32 {
         let size = self.crop_size(page);
         let fit = self.fit(size);
         self.page_scale(page) / fit
     }
 
     /// Screens a zoomed page takes, and the step between them, device px.
-    fn screens(&mut self, page: usize) -> (usize, f32) {
+    fn screens(&self, page: usize) -> (usize, f32) {
         let height = self.crop_size(page).1 * self.page_scale(page);
         let view = self.body().h;
         if height <= view + 0.5 {
             return (1, view);
         }
         let step = (view * (1.0 - OVERLAP)).floor().max(1.0);
-        (1 + ((height - view) / step).ceil() as usize, step)
+        let more = ((height - view) / step).ceil();
+        // Even steps: no last screen with only a line that's new.
+        (1 + more as usize, (height - view) / more)
     }
 
     /// First page of the spread `page` is on: the cover alone, then pairs.
@@ -233,10 +278,125 @@ impl PdfSource {
         let body = self.body();
         let one = (body.w / size.0).min(body.h / size.1);
         let two = ((body.w - self.gutter()) / 2.0 / size.0).min(body.h / size.1);
+        // The size of the print, in logical px, at a scale.
+        let print = |scale: f32| self.type_size.map_or(f32::MAX, |s| s * scale / self.scale);
+        let auto = self.asked == AUTO;
+        self.zoom = if auto { 1.0 } else { self.asked };
         self.spread = self.spread_allowed
             && self.zoom <= 1.0
             && self.doc.page_count() > 2
-            && two >= one * SPREAD_MIN;
+            && two >= one * SPREAD_MIN
+            && !(auto && print(two) < READABLE);
+        if auto && !self.spread && print(one) < READABLE {
+            self.zoom = comfortable_zoom(body.h / (size.1 * one), COMFORTABLE / print(one));
+        }
+        self.texts.clear();
+    }
+
+    // --- Text -------------------------------------------------------------
+
+    fn words(&self, page: usize) -> Rc<PageWords> {
+        if let Some(words) = self.words.borrow().get(&page) {
+            return words.clone();
+        }
+        let glyphs = self.doc.glyphs(page).unwrap_or_default();
+        let words = Rc::new(page_words(&glyphs));
+        let mut kept = self.words.borrow_mut();
+        if kept.len() >= KEEP_TEXTS {
+            kept.clear();
+        }
+        kept.insert(page, words.clone());
+        words
+    }
+
+    /// The text shown with `first`, and where each screen has it.
+    fn printed(&self, first: usize) -> PrintedText {
+        let pages = self.areas(first).into_iter().map(|(page, area)| {
+            let scale = self.page_scale(page);
+            let screens = (0..self.screens(page).0)
+                .map(|screen| {
+                    let size = self.pixels(page, scale);
+                    self.shown(page, size, self.place(page, screen, area, size))
+                })
+                .collect();
+            (page, self.words(page), screens)
+        });
+        PrintedText::new(pages.collect())
+    }
+
+    /// The size `page` renders at, device px.
+    fn pixels(&self, page: usize, scale: f32) -> (f32, f32) {
+        let (w, h) = self.doc.page_size(page).unwrap_or(self.typical);
+        ((w * scale).round().max(1.0), (h * scale).round().max(1.0))
+    }
+
+    /// `at` in the terms of the text: points and logical px.
+    fn shown(&self, page: usize, rendered: (f32, f32), at: Placed) -> Shown {
+        let width = self.doc.page_size(page).unwrap_or(self.typical).0;
+        let px = |v: i64| v as f32 / self.scale;
+        Shown {
+            origin: (px(at.dx - at.x), px(at.dy - at.y)),
+            scale: rendered.0 / width.max(1.0) / self.scale,
+            clip: Rect {
+                x: px(at.dx),
+                y: px(at.dy),
+                w: px(at.w),
+                h: px(at.h),
+            },
+        }
+    }
+
+    fn has_words(&self, page: usize) -> bool {
+        !self.words(page).lines.is_empty()
+    }
+
+    /// Where the pages shown with `first` go on the canvas.
+    fn areas(&self, first: usize) -> Vec<(usize, Area)> {
+        let body = self.body();
+        let pages = self.spread_pages(first);
+        let &[left, right] = &pages[..] else {
+            return vec![(first, body)];
+        };
+        // Pages sit against the spine, not in the middle of their slots.
+        let slot = (body.w - self.gutter()) / 2.0;
+        let wide = |page| (self.crop_size(page).0 * self.page_scale(page)).round();
+        let (lw, rw) = (wide(left), wide(right));
+        let area = |x, w| Area { x, w, ..body };
+        vec![
+            (left, area(body.x + slot - lw, lw)),
+            (right, area(body.x + slot + self.gutter(), rw)),
+        ]
+    }
+
+    /// Screen `screen` of `page`, rendered at `iw` × `ih` px, centred in `area`.
+    fn place(&self, page: usize, screen: usize, area: Area, (iw, ih): (f32, f32)) -> Placed {
+        let crop = self.crop(page);
+        let cw = ((crop[2] - crop[0]) * iw).round() as i64;
+        let ch = ((crop[3] - crop[1]) * ih).round() as i64;
+        // Zoomed: which slice of it this screen shows.
+        let (_, step) = self.screens(page);
+        let offset = if ch as f32 > area.h {
+            ((screen as f32 * step).min(ch as f32 - area.h)).round() as i64
+        } else {
+            0
+        };
+        let h = ch.min(area.h as i64);
+        Placed {
+            x: (crop[0] * iw).round() as i64,
+            y: (crop[1] * ih).round() as i64 + offset,
+            w: cw.min(area.w as i64),
+            h,
+            dx: (area.x + ((area.w - cw as f32) / 2.0).max(0.0)).round() as i64,
+            dy: (area.y + ((area.h - h as f32) / 2.0).max(0.0)).round() as i64,
+        }
+    }
+
+    fn is_dark(&self) -> bool {
+        self.theme.background[..3]
+            .iter()
+            .map(|&c| u32::from(c))
+            .sum::<u32>()
+            < 384
     }
 
     // --- Drawing ----------------------------------------------------------
@@ -291,7 +451,6 @@ impl PdfSource {
         area: Area,
     ) -> Vec<[i64; 4]> {
         let scale = self.page_scale(page);
-        let crop = self.crop(page);
         let img = match self.doc.render(page, scale) {
             Ok(img) => img,
             Err(err) => {
@@ -300,39 +459,18 @@ impl PdfSource {
             }
         };
         let (iw, ih) = (img.width as f32, img.height as f32);
-        // The crop in the rendered image's pixels.
-        let cx = (crop[0] * iw).round() as i64;
-        let cy = (crop[1] * ih).round() as i64;
-        let cw = ((crop[2] - crop[0]) * iw).round() as i64;
-        let ch = ((crop[3] - crop[1]) * ih).round() as i64;
-        // Zoomed: which slice of it this screen shows.
-        let (_, step) = self.screens(page);
-        let offset = if ch as f32 > area.h {
-            ((screen as f32 * step).min(ch as f32 - area.h)).round() as i64
-        } else {
-            0
-        };
-        let shown_h = ch.min(area.h as i64);
-        let dx = (area.x + ((area.w - cw as f32) / 2.0).max(0.0)).round() as i64;
-        let dy = (area.y + ((area.h - shown_h as f32) / 2.0).max(0.0)).round() as i64;
-        let shown_w = cw.min(area.w as i64);
+        let at = self.place(page, screen, area, (iw, ih));
         blit(
             out,
             self.canvas,
             &img,
-            (cx, cy + offset, shown_w, shown_h),
-            (dx, dy),
+            (at.x, at.y, at.w, at.h),
+            (at.dx, at.dy),
         );
         if is_original(&self.theme) {
             return Vec::new();
         }
-        self.photo_rects(
-            page,
-            (iw, ih),
-            (cx, cy + offset),
-            (dx, dy),
-            (shown_w, shown_h),
-        )
+        self.photo_rects(page, (iw, ih), (at.x, at.y), (at.dx, at.dy), (at.w, at.h))
     }
 
     /// Where `page`'s photos land on a canvas: the page was rendered at
@@ -374,11 +512,15 @@ impl PageSource for PdfSource {
     }
 
     fn set_zoom(&mut self, zoom: f32, spread: bool) -> bool {
-        let zoom = zoom.clamp(1.0, MAX_ZOOM);
-        if zoom == self.zoom && spread == self.spread_allowed {
+        let zoom = if zoom == AUTO {
+            AUTO
+        } else {
+            zoom.clamp(1.0, MAX_ZOOM)
+        };
+        if zoom == self.asked && spread == self.spread_allowed {
             return false;
         }
-        self.zoom = zoom;
+        self.asked = zoom;
         self.spread_allowed = spread;
         self.decide_spread();
         true
@@ -401,17 +543,11 @@ impl PageSource for PdfSource {
         let mut buf = PageBuf::new(width_px, height_px);
         let out = buf.make_mut_bytes();
         out.fill(255);
-        let crop = self.crop(page);
-        let size = self.crop_size(page);
-        let scale = (width_px as f32 / size.0).min(height_px as f32 / size.1);
-        let img = self.doc.render(page, scale).ok()?;
+        let (at, size) = self.scroll_place(page, width_px, height_px);
+        let (pw, _) = self.doc.page_size(page).unwrap_or(self.typical);
+        let img = self.doc.render(page, size.0 / pw.max(1.0)).ok()?;
         let (iw, ih) = (img.width as f32, img.height as f32);
-        let cx = (crop[0] * iw).round() as i64;
-        let cy = (crop[1] * ih).round() as i64;
-        let cw = (((crop[2] - crop[0]) * iw).round() as i64).min(i64::from(width_px));
-        let ch = (((crop[3] - crop[1]) * ih).round() as i64).min(i64::from(height_px));
-        let dx = (i64::from(width_px) - cw) / 2;
-        let dy = (i64::from(height_px) - ch) / 2;
+        let (cx, cy, cw, ch, dx, dy) = (at.x, at.y, at.w, at.h, at.dx, at.dy);
         let canvas = (width_px, height_px);
         blit(out, canvas, &img, (cx, cy, cw, ch), (dx, dy));
         let photos = if is_original(&self.theme) {
@@ -423,7 +559,7 @@ impl PageSource for PdfSource {
         Some(buf)
     }
 
-    fn zoom(&mut self, (_, page): Pos) -> f32 {
+    fn zoom(&mut self, (page, _): Pos) -> f32 {
         if self.spread {
             1.0
         } else {
@@ -441,87 +577,200 @@ impl PageSource for PdfSource {
         };
         let page = page.min(self.last());
         if self.spread {
-            return (0, self.spread_start(page));
+            return (self.spread_start(page), 0);
         }
         let (screens, step) = self.screens(page);
-        if screens == 1 {
-            return (0, page);
+        if screens == 1 || y == 0 {
+            return (page, 0);
         }
-        let height = self.crop_size(page).1 * self.page_scale(page);
-        let at = f32::from(y) / 1000.0 * height;
-        (((at / step).round() as usize).min(screens - 1), page)
+        let share = f32::from(y) / 1000.0;
+        if self.has_words(page) {
+            let text = self.printed(page);
+            let offset = text.offset_on(page, share).unwrap_or(0);
+            return (page, text.page_for_offset(offset));
+        }
+        let at = share * self.crop_size(page).1 * self.page_scale(page);
+        (page, ((at / step).round() as usize).min(screens - 1))
     }
 
-    fn locator(&self, (screen, page): Pos) -> Option<Locator> {
-        // Screen starts, as thousandths of the page: good enough to come back
-        // to the same screen, and to survive a zoom change.
-        let y = if screen == 0 {
-            0
+    /// How far into the page's text a screen starts (into the page, when it
+    /// has no text): that survives a change of size.
+    fn locator(&self, (page, screen): Pos) -> Option<Locator> {
+        let share = if screen == 0 {
+            0.0
+        } else if self.has_words(page) {
+            let text = self.printed(page);
+            text.page_range(screen).start as f32 / text.text().len().max(1) as f32
         } else {
-            let mut me = Self::scratch(self);
-            let (_, step) = me.screens(page);
-            let height = me.crop_size(page).1 * me.page_scale(page);
-            ((screen as f32 * step / height.max(1.0)) * 1000.0)
-                .round()
-                .min(1000.0) as u16
+            let (_, step) = self.screens(page);
+            screen as f32 * step / (self.crop_size(page).1 * self.page_scale(page)).max(1.0)
         };
+        // Up: down might be the line before.
+        let y = (share * 1000.0).ceil().min(1000.0) as u16;
         Some(Locator::Pdf { page, y })
     }
 
-    fn next(&mut self, (screen, page): Pos) -> Option<Pos> {
+    fn next(&mut self, (page, screen): Pos) -> Option<Pos> {
         if self.spread {
             let next = if page == 0 { 1 } else { page + 2 };
-            return (next <= self.last()).then_some((0, next));
+            return (next <= self.last()).then_some((next, 0));
         }
         if screen + 1 < self.screens(page).0 {
-            return Some((screen + 1, page));
+            return Some((page, screen + 1));
         }
-        (page < self.last()).then_some((0, page + 1))
+        (page < self.last()).then_some((page + 1, 0))
     }
 
-    fn prev(&mut self, (screen, page): Pos) -> Option<Pos> {
+    fn prev(&mut self, (page, screen): Pos) -> Option<Pos> {
         if self.spread {
             return match page {
                 0 => None,
                 1 | 2 => Some((0, 0)),
-                p => Some((0, self.spread_start(p - 2))),
+                p => Some((self.spread_start(p - 2), 0)),
             };
         }
         if screen > 0 {
-            return Some((screen - 1, page));
+            return Some((page, screen - 1));
         }
         if page == 0 {
             return None;
         }
         let screens = self.screens(page - 1).0;
-        Some((screens - 1, page - 1))
+        Some((page - 1, screens - 1))
     }
 
-    fn render(&mut self, (screen, page): Pos) -> PageBuf {
+    fn is_spread(&self) -> bool {
+        self.spread
+    }
+
+    fn render_marked(&mut self, pos: Pos, marks: &[Mark]) -> PageBuf {
+        let mut buf = self.render(pos);
+        self.draw_marks(&mut buf, marks);
+        buf
+    }
+
+    fn draw_marks(&self, page: &mut PageBuf, marks: &[Mark]) {
+        let (width, dark) = (page.width(), self.is_dark());
+        if !marks.is_empty() {
+            mark_over(page.make_mut_bytes(), width, self.scale, marks, dark);
+        }
+    }
+
+    fn text_chapter(&mut self, section: usize) -> Option<&dyn PagedText> {
+        if section > self.last() {
+            return None;
+        }
+        if !self.texts.contains_key(&section) {
+            if self.texts.len() >= KEEP_TEXTS {
+                self.texts.clear();
+            }
+            self.texts.insert(section, self.printed(section));
+        }
+        self.chapter_ready(section)
+    }
+
+    fn chapter_ready(&self, section: usize) -> Option<&dyn PagedText> {
+        self.texts.get(&section).map(|t| t as &dyn PagedText)
+    }
+
+    fn text_locator(&self, section: usize, offset: usize) -> Option<Locator> {
+        let (page, at, len) = self.texts.get(&section)?.in_page(offset)?;
+        let y = (at * 1000 / len.max(1)) as u16;
+        Some(Locator::Pdf { page, y })
+    }
+
+    fn text_point(&mut self, loc: Locator) -> Option<(usize, usize)> {
+        let section = self.section_of(&loc)?;
+        let Locator::Pdf { page, y } = loc else {
+            return None;
+        };
+        self.text_chapter(section)?;
+        let offset = self.texts[&section].offset_on(page, f32::from(y) / 1000.0)?;
+        Some((section, offset))
+    }
+
+    fn section_of(&self, loc: &Locator) -> Option<usize> {
+        match *loc {
+            Locator::Pdf { page, .. } if page <= self.last() => Some(self.spread_start(page)),
+            _ => None,
+        }
+    }
+
+    /// Reads every page: only its plain text is kept.
+    fn search_text(&mut self, section: usize) -> Option<Rc<str>> {
+        if section > self.last() {
+            return None;
+        }
+        if self.spread_start(section) != section {
+            return Some("".into()); // with the page before
+        }
+        let mut all = String::new();
+        for page in self.spread_pages(section) {
+            if !self.plain.contains_key(&page) {
+                let glyphs = self.doc.glyphs(page).unwrap_or_default();
+                self.plain.insert(page, page_words(&glyphs).text.into());
+            }
+            if !all.is_empty() {
+                all.push('\n');
+            }
+            all.push_str(&self.plain[&page]);
+        }
+        Some(all.into())
+    }
+
+    fn scroll_text(&self, page: usize, width_px: u32, height_px: u32) -> Option<PrintedText> {
+        let (at, size) = self.scroll_place(page, width_px, height_px);
+        let shown = vec![self.shown(page, size, at)];
+        Some(PrintedText::new(vec![(page, self.words(page), shown)]))
+    }
+
+    /// The place in the page's text for a height on the page.
+    fn locator_at(&self, page: usize, height: f32) -> Locator {
+        let words = self.words(page);
+        let (crop, (_, h)) = (
+            self.crop(page),
+            self.doc.page_size(page).unwrap_or(self.typical),
+        );
+        let y = (crop[1] + height * (crop[3] - crop[1])) * h;
+        let line = words.lines.iter().filter(|l| l.y1 >= y);
+        let line = line.min_by(|a, b| a.y0.total_cmp(&b.y0));
+        let share = match line {
+            _ if height <= 0.0 => 0.0,
+            Some(l) => l.range.start as f32 / words.text.len().max(1) as f32,
+            None => height,
+        };
+        let y = (share * 1000.0).ceil().clamp(0.0, 1000.0) as u16;
+        Locator::Pdf { page, y }
+    }
+
+    fn height_of(&self, page: usize, y: u16) -> f32 {
+        let share = f32::from(y) / 1000.0;
+        let words = self.words(page);
+        let offset = (words.text.len() as f32 * share) as usize;
+        let line = words.lines.iter().find(|l| l.range.end >= offset);
+        let Some(line) = line.filter(|_| y > 0) else {
+            return share;
+        };
+        let (crop, (_, h)) = (
+            self.crop(page),
+            self.doc.page_size(page).unwrap_or(self.typical),
+        );
+        ((line.y0 / h - crop[1]) / (crop[3] - crop[1])).clamp(0.0, 1.0)
+    }
+
+    fn render(&mut self, (page, screen): Pos) -> PageBuf {
         let (cw, ch) = self.canvas;
         let mut buf = PageBuf::new(cw, ch);
         let out = buf.make_mut_bytes();
         out.fill(255);
         let started = std::time::Instant::now();
-        let body = self.body();
-        let pages = self.spread_pages(page);
-        if self.spread && pages.len() == 2 {
-            let slot = (body.w - self.gutter()) / 2.0;
-            let mut left = Area { w: slot, ..body };
-            let right = Area {
-                x: body.x + slot + self.gutter(),
-                ..left
-            };
-            // Pages meet at the spine, not in the middle of their slots.
-            left.x += 0.0;
-            let mut photos = self.draw_spread_page(out, pages[0], left, true);
-            photos.extend(self.draw_spread_page(out, pages[1], right, false));
-            recolor_around(out, self.canvas, &self.theme, &photos);
-        } else {
-            let photos = self.draw_page(out, page, screen, body);
-            recolor_around(out, self.canvas, &self.theme, &photos);
+        let areas = self.areas(page);
+        let mut photos = Vec::new();
+        for &(page, area) in &areas {
+            photos.extend(self.draw_page(out, page, screen, area));
         }
-        if self.spread && pages.len() == 2 {
+        recolor_around(out, self.canvas, &self.theme, &photos);
+        if areas.len() == 2 {
             shade_spine(
                 out,
                 self.canvas,
@@ -533,11 +782,11 @@ impl PageSource for PdfSource {
         buf
     }
 
-    fn progress(&self, (_, page): Pos) -> f32 {
+    fn progress(&self, (page, _): Pos) -> f32 {
         page as f32 / self.last().max(1) as f32
     }
 
-    fn labels(&self, (_, page): Pos) -> Labels {
+    fn labels(&self, (page, _): Pos) -> Labels {
         let total = self.doc.page_count();
         let pages = self.spread_pages(page);
         let shown_last = *pages.last().unwrap_or(&page);
@@ -595,29 +844,23 @@ impl PageSource for PdfSource {
 }
 
 impl PdfSource {
-    /// Spread pages sit against the spine: right-aligned on the left,
-    /// left-aligned on the right, vertically centred.
-    fn draw_spread_page(
-        &mut self,
-        out: &mut [u8],
-        page: usize,
-        slot: Area,
-        left: bool,
-    ) -> Vec<[i64; 4]> {
+    /// Where a page goes in a scrolling list, and the size it renders at.
+    fn scroll_place(&self, page: usize, width_px: u32, height_px: u32) -> (Placed, (f32, f32)) {
+        let crop = self.crop(page);
         let size = self.crop_size(page);
-        let w = (size.0 * self.page_scale(page)).round();
-        let area = Area {
-            x: if left { slot.x + slot.w - w } else { slot.x },
+        let scale = (width_px as f32 / size.0).min(height_px as f32 / size.1);
+        let (iw, ih) = self.pixels(page, scale);
+        let w = (((crop[2] - crop[0]) * iw).round() as i64).min(i64::from(width_px));
+        let h = (((crop[3] - crop[1]) * ih).round() as i64).min(i64::from(height_px));
+        let at = Placed {
+            x: (crop[0] * iw).round() as i64,
+            y: (crop[1] * ih).round() as i64,
             w,
-            ..slot
+            h,
+            dx: (i64::from(width_px) - w) / 2,
+            dy: (i64::from(height_px) - h) / 2,
         };
-        self.draw_page(out, page, 0, area)
-    }
-
-    /// A copy for read-only geometry questions from `&self` methods (the
-    /// per-page trim cache is the only state they'd touch).
-    fn scratch(&self) -> ScratchGeometry<'_> {
-        ScratchGeometry { src: self }
+        (at, (iw, ih))
     }
 
     /// The outline entry the page belongs to: the last one that starts on
@@ -653,44 +896,6 @@ impl PdfSource {
         (0..=deepest)
             .find(|&d| self.outline.iter().filter(|e| e.depth == d).count() >= 2)
             .or(Some(0))
-    }
-}
-
-/// Geometry from `&self`: uses the trim cache as it stands (a page not yet
-/// checked counts as trimmed, which is what most pages are).
-struct ScratchGeometry<'a> {
-    src: &'a PdfSource,
-}
-
-impl ScratchGeometry<'_> {
-    fn crop_size(&mut self, page: usize) -> (f32, f32) {
-        let s = self.src;
-        let (w, h) = s.doc.page_size(page).unwrap_or(s.typical);
-        let c = if s.untrimmed.get(&page).copied().unwrap_or(false) {
-            WHOLE
-        } else {
-            s.trim
-        };
-        ((c[2] - c[0]) * w, (c[3] - c[1]) * h)
-    }
-
-    fn page_scale(&mut self, page: usize) -> f32 {
-        let size = self.crop_size(page);
-        let fit = self.src.fit(size);
-        if self.src.spread || self.src.zoom <= 1.0 {
-            return fit;
-        }
-        (fit * self.src.zoom).min((self.src.body().w / size.0).max(fit))
-    }
-
-    fn screens(&mut self, page: usize) -> (usize, f32) {
-        let height = self.crop_size(page).1 * self.page_scale(page);
-        let view = self.src.body().h;
-        if height <= view + 0.5 {
-            return (1, view);
-        }
-        let step = (view * (1.0 - OVERLAP)).floor().max(1.0);
-        (1 + ((height - view) / step).ceil() as usize, step)
     }
 }
 
@@ -807,6 +1012,34 @@ fn find_trim(doc: &PdfDocument) -> Frac {
     } else {
         t
     }
+}
+
+/// The size of the type most of the text is set in, points.
+fn type_size(doc: &PdfDocument) -> Option<f32> {
+    let count = doc.page_count();
+    let mut sizes: HashMap<u32, usize> = HashMap::new();
+    for i in 1..=SIZE_SAMPLES {
+        // Not the front matter, nor the index.
+        let glyphs = doc.glyphs(count * (i + 1) / (SIZE_SAMPLES + 3)).ok()?;
+        for g in glyphs.iter().filter(|g| !g.ch.is_whitespace()) {
+            *sizes.entry((g.size * 2.0).round() as u32).or_default() += 1;
+        }
+    }
+    let (size, _) = sizes.into_iter().max_by_key(|&(size, n)| (n, size))?;
+    (size > 0).then_some(size as f32 / 2.0)
+}
+
+/// The zoom that brings the print near the size `wanted` (times fit), so that
+/// the page fills whole screens: `view` is a screen's height in pages.
+fn comfortable_zoom(view: f32, wanted: f32) -> f32 {
+    let wanted = wanted.clamp(1.0, MAX_ZOOM);
+    // The most zoom that takes `n` screens.
+    let most = |n: f32| view * (1.0 + (n - 1.0) * (1.0 - OVERLAP));
+    let mut screens = 1.0;
+    while most(screens) < wanted * 0.85 {
+        screens += 1.0;
+    }
+    wanted.min(most(screens) * 0.999)
 }
 
 /// The page size most pages share (by count), in points.
@@ -997,21 +1230,21 @@ mod tests {
         assert_eq!(src.title(), "Café Notes");
         assert!(src.configure(viewport(1200.0, 700.0), 1.0, &ReadingStyle::default()));
         assert!(src.spread);
-        assert_eq!(src.next((0, 0)), Some((0, 1)));
-        assert_eq!(src.next((0, 1)), Some((0, 3)));
-        assert_eq!(src.next((0, 5)), None);
-        assert_eq!(src.prev((0, 3)), Some((0, 1)));
-        assert_eq!(src.prev((0, 1)), Some((0, 0)));
-        assert_eq!(src.locate(Locator::Pdf { page: 4, y: 0 }), (0, 3));
-        assert_eq!(src.labels((0, 1)).page_label, "Pages 2–3 of 6");
-        let page = src.render((0, 1));
+        assert_eq!(src.next((0, 0)), Some((1, 0)));
+        assert_eq!(src.next((1, 0)), Some((3, 0)));
+        assert_eq!(src.next((5, 0)), None);
+        assert_eq!(src.prev((3, 0)), Some((1, 0)));
+        assert_eq!(src.prev((1, 0)), Some((0, 0)));
+        assert_eq!(src.locate(Locator::Pdf { page: 4, y: 0 }), (3, 0));
+        assert_eq!(src.labels((1, 0)).page_label, "Pages 2–3 of 6");
+        let page = src.render((1, 0));
         assert_eq!((page.width(), page.height()), (1200, 700));
         // A tall window: one page at a time.
         assert!(src.configure(viewport(500.0, 800.0), 2.0, &ReadingStyle::default()));
         assert!(!src.spread);
-        assert_eq!(src.next((0, 0)), Some((0, 1)));
-        assert_eq!(src.labels((0, 1)).page_label, "Page 2 of 6");
-        assert_eq!(src.render((0, 2)).width(), 1000);
+        assert_eq!(src.next((0, 0)), Some((1, 0)));
+        assert_eq!(src.labels((1, 0)).page_label, "Page 2 of 6");
+        assert_eq!(src.render((2, 0)).width(), 1000);
     }
 
     #[test]
@@ -1020,11 +1253,11 @@ mod tests {
         src.configure(viewport(1000.0, 600.0), 1.0, &ReadingStyle::default());
         assert!(src.set_zoom(2.0, true));
         assert!(!src.spread, "zoomed in shows one page");
-        assert!((src.zoom((0, 1)) - 2.0).abs() < 0.01);
+        assert!((src.zoom((1, 0)) - 2.0).abs() < 0.01);
         let (screens, _) = src.screens(1);
         assert!(screens >= 2, "{screens}");
-        assert_eq!(src.next((0, 1)), Some((1, 1)));
-        assert_eq!(src.prev((0, 2)), Some((screens - 1, 1)));
+        assert_eq!(src.next((1, 0)), Some((1, 1)));
+        assert_eq!(src.prev((2, 0)), Some((1, screens - 1)));
         // Coming back to a screen through its locator.
         let loc = src.locator((1, 1)).unwrap();
         assert_eq!(src.locate(loc), (1, 1));
@@ -1032,6 +1265,28 @@ mod tests {
         src.set_zoom(MAX_ZOOM, true);
         let widest = src.body().w / src.crop_size(1).0;
         assert!((src.page_scale(1) - widest).abs() < 0.01);
+    }
+
+    #[test]
+    fn small_print_is_shown_larger() {
+        let mut src = source(4);
+        src.type_size = Some(10.0);
+        // Letter pages in a laptop's window: 10 points are about 8 px.
+        src.configure(viewport(1366.0, 768.0), 1.0, &ReadingStyle::default());
+        src.set_zoom(AUTO, true);
+        assert!(!src.spread);
+        let print = 10.0 * src.page_scale(1);
+        assert!((13.0..=16.0).contains(&print), "{print}");
+        // Two whole screens, no sliver of a third.
+        assert_eq!(src.screens(1).0, 2);
+        // Asked for: two pages, as small as they are.
+        src.set_zoom(1.0, true);
+        assert!(src.spread);
+        // A large screen has room for both.
+        src.set_zoom(AUTO, true);
+        src.configure(viewport(2560.0, 1400.0), 1.0, &ReadingStyle::default());
+        assert!(src.spread);
+        assert_eq!(comfortable_zoom(1.0, 1.0), 1.0 * 0.999);
     }
 
     #[test]

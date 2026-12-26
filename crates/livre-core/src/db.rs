@@ -113,6 +113,11 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE books ADD COLUMN gutenberg INTEGER;
     ALTER TABLE books ADD COLUMN cover_asked INTEGER NOT NULL DEFAULT 0;
     "#,
+    // v9: how this PDF is read: its pages (1), its text (0), or as the
+    // settings say (NULL). (`gutenberg` now holds textbooks' numbers too.)
+    r#"
+    ALTER TABLE books ADD COLUMN as_pages INTEGER;
+    "#,
 ];
 
 /// One connection sets up the database at a time: at startup the window and a

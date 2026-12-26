@@ -15,6 +15,7 @@ pub mod pdfium;
 mod pdfium_backend;
 pub mod reflow;
 mod text;
+pub mod words;
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

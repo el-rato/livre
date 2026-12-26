@@ -50,6 +50,76 @@ pub struct Mark {
     pub style: MarkStyle,
 }
 
+/// Draw `marks` over a finished page (RGBA, `width` px wide) whose text can't
+/// be drawn again on top. Ink on paper: tints darken a light page and light up
+/// a dark one, and leave its text as strong as it was.
+pub fn mark_over(rgba: &mut [u8], width: u32, scale: f32, marks: &[Mark], dark: bool) {
+    for mark in marks {
+        for r in &mark.rects {
+            let (x, y, w, h, radius) = match mark.style {
+                MarkStyle::Fill => (r.x, r.y, r.w, r.h, 3.0),
+                MarkStyle::Underline => (r.x, r.y + r.h * 0.86, r.w, 1.6, 0.5),
+                MarkStyle::Dot => (r.x, r.y, r.w, r.h, r.w / 2.0),
+            };
+            let area = [x, y, w, h].map(|v| v * scale);
+            let blend = match mark.style {
+                MarkStyle::Fill if dark => Over::Glow,
+                MarkStyle::Fill => Over::Ink,
+                _ => Over::Plain,
+            };
+            lay_over(rgba, width, area, radius * scale, mark.color, blend);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Over {
+    Ink,
+    Glow,
+    Plain,
+}
+
+/// A rounded rectangle (x, y, w, h) of `color` over the page.
+fn lay_over(
+    rgba: &mut [u8],
+    width: u32,
+    [x, y, w, h]: [f32; 4],
+    radius: f32,
+    color: [u8; 4],
+    how: Over,
+) {
+    if w <= 0.0 || h <= 0.0 || width == 0 {
+        return;
+    }
+    let height = rgba.len() as u32 / 4 / width;
+    let radius = radius.min(w / 2.0).min(h / 2.0);
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let (x0, x1) = (x.floor().max(0.0) as u32, (x + w).ceil().max(0.0) as u32);
+    let (y0, y1) = (y.floor().max(0.0) as u32, (y + h).ceil().max(0.0) as u32);
+    for py in y0..y1.min(height) {
+        for px in x0..x1.min(width) {
+            let dx = (px as f32 + 0.5 - cx).abs() - (w / 2.0 - radius);
+            let dy = (py as f32 + 0.5 - cy).abs() - (h / 2.0 - radius);
+            let outside = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - radius;
+            let mut alpha = (0.5 - outside).clamp(0.0, 1.0) * f32::from(color[3]) / 255.0;
+            let i = ((py * width + px) * 4) as usize;
+            let under = &mut rgba[i..i + 3];
+            if matches!(how, Over::Glow) {
+                let light = under.iter().map(|&c| f32::from(c)).sum::<f32>() / 765.0;
+                alpha *= 1.0 - light;
+            }
+            for (u, c) in under.iter_mut().zip(color) {
+                let was = f32::from(*u);
+                let ink = match how {
+                    Over::Ink => was * f32::from(c) / 255.0,
+                    _ => f32::from(c),
+                };
+                *u = (was + (ink - was) * alpha).round() as u8;
+            }
+        }
+    }
+}
+
 /// A rendered page: `width × height` pixels, RGBA8 rows top to bottom.
 #[derive(Debug, Clone)]
 pub struct RenderedPage {

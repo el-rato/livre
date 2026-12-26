@@ -1,4 +1,4 @@
-import { Theme, Icons } from "theme.slint";
+import { Motion, Theme, Icons } from "theme.slint";
 import { FocusRing, Icon, KeyNav, ScrollBar } from "components.slint";
 
 export struct BookItem {
@@ -64,9 +64,6 @@ export global CoverArt {
     public pure function snap(size: length, pixel: length) -> length {
         Math.round(size / pixel) * pixel
     }
-    // The cover out of focus, to lie behind white text.
-    pure callback backdrop(image) -> image;
-    backdrop(cover) => { cover }
     // Without an answer (the previewer), the cover as it is.
     sized(cover, width, height) => { cover }
 }
@@ -274,12 +271,13 @@ export component BookCard inherits Rectangle {
 
     cover := BookCover {
         book: root.book;
-        lifted: root.hovered || root.focused;
+        lifted: (root.hovered || root.focused) && !touch.pressed;
         page-active: root.page-active;
         x: 0;
         // Covers sit on a shared baseline, like books on a shelf.
-        y: root.max-cover-height - root.cover-height + (root.hovered || root.focused ? -6px : 0px);
-        animate y { duration: Theme.fast; easing: ease-out; }
+        y: root.max-cover-height - root.cover-height + (touch.pressed ? 2px : root.hovered || root.focused ? -8px : 0px);
+        // Picked up quickly, put down gently, pushed at once.
+        animate y { duration: touch.pressed ? 90ms : 280ms; easing: Motion.lift; }
         width: root.cover-width;
         height: root.cover-height;
         title-size: root.cover-width / 10.5;
@@ -345,18 +343,6 @@ export component BookCard inherits Rectangle {
                 color: Theme.text-secondary;
                 opacity: more.opacity > 0 ? 0 : 1;
             }
-            // Never opened.
-            if root.book.is-new: VerticalLayout {
-                alignment: center;
-                padding-right: 2px;
-                Rectangle {
-                    width: 7px;
-                    height: 7px;
-                    border-radius: 3.5px;
-                    background: Theme.accent;
-                    opacity: more.opacity > 0 ? 0 : 1;
-                }
-            }
         }
     }
 
@@ -396,14 +382,18 @@ export component BookCard inherits Rectangle {
     }
 }
 
-// The book you are in the middle of, large (Home).
-export component HeroCard inherits Rectangle {
+// The book you are in the middle of, or the next one, large (Home). It stands
+// free: the window behind it has its colour.
+export component HeroBook inherits Rectangle {
     in property <BookItem> book;
     in property <bool> page-active;
     in property <string> note; // "3 h left"
-    // Bump to focus the card.
+    // Room for it on the screen.
+    in property <length> room: 400px;
+    // Bump to focus it.
     in property <int> focus-request;
     callback open(int);
+    callback leave-up();
     callback leave-down();
 
     changed focus-request => { ring.focus(); }
@@ -415,158 +405,109 @@ export component HeroCard inherits Rectangle {
     }
 
     property <float> aspect: book.has-cover && book.cover.width > 0 ? book.cover.width / book.cover.height : 0.667;
+    property <bool> small: root.width < 620px;
+    property <bool> up: cover-touch.has-hover || button-touch.has-hover;
+    property <bool> down: cover-touch.pressed || button-touch.pressed;
 
     accessible-role: button;
-    accessible-label: "Continue " + BookName.of(root.book);
+    accessible-label: (root.book.progress > 0 ? "Continue " : "Start ") + BookName.of(root.book);
     accessible-action-default => { root.launch(false); }
-    property <bool> small: root.width < 620px;
-    height: root.small ? 208px : 300px;
-    border-radius: 20px;
-    background: root.deeper;
-
-    // The book's own colour, deep enough for white text on any cover.
-    property <color> deep: Theme.contrast ? #000000 : root.book.tint.mix(#14141a, 0.62);
-    property <color> deeper: Theme.contrast ? #000000 : root.book.tint.mix(#0c0c12, 0.26);
-    border-width: Theme.contrast ? 1px : 0px;
-    border-color: Theme.separator;
-    drop-shadow-blur: 24px;
-    drop-shadow-offset-y: 8px;
-    drop-shadow-color: Theme.dark ? #00000000 : root.deeper.with-alpha(touch.has-hover ? 0.42 : 0.28);
-    animate drop-shadow-color { duration: Theme.normal; }
-
-    // The cover itself, out of focus, darker toward the bottom.
-    Rectangle {
-        border-radius: root.border-radius;
-        clip: true;
-        background: @linear-gradient(125deg, root.deep 0%, root.deeper 100%);
-        if root.book.has-cover && !Theme.contrast: Image {
-            width: parent.width;
-            height: parent.height;
-            source: CoverArt.backdrop(root.book.cover);
-            image-fit: ImageFit.cover;
-            image-rendering: smooth;
-        }
-        if !Theme.contrast: Rectangle {
-            background: @linear-gradient(180deg, #ffffff14 0%, #00000000 30%, #00000040 100%);
-        }
-        Rectangle {
-            border-radius: root.border-radius;
-            border-width: 1px;
-            border-color: #ffffff1c;
-        }
-    }
+    height: cover.height + 8px;
 
     cover := BookCover {
         book: root.book;
-        lifted: true;
+        lifted: !root.down;
         main: true;
         page-active: root.page-active;
-        x: root.small ? 22px : 34px;
-        y: CoverArt.snap((root.height - self.height) / 2, 1phx) - (touch.has-hover || ring.has-focus ? 4px : 0px);
-        animate y { duration: Theme.normal; easing: ease-out; }
-        height: CoverArt.snap(root.small ? min(164px, 130px / root.aspect) : min(236px, 184px / root.aspect), 1phx);
+        x: 0;
+        y: 8px + (root.down ? 3px : root.up ? -6px : 0px);
+        animate y { duration: root.down ? 90ms : 320ms; easing: Motion.lift; }
+        height: CoverArt.snap(min(root.room, (root.small ? root.width * 0.36 : min(330px, root.width * 0.36)) / root.aspect), 1phx);
         width: CoverArt.snap(self.height * root.aspect, 1phx);
         title-size: self.width / 10.5;
+
+        cover-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.launch(false); }
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                    BookMenu.show(root.book, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, false);
+                }
+            }
+        }
     }
 
     VerticalLayout {
-        x: cover.x + cover.width + (root.small ? 22px : 36px);
-        width: root.width - self.x - (root.small ? 20px : 34px);
-        height: root.height;
+        x: cover.width + (root.small ? 24px : 52px);
+        y: 8px;
+        width: root.width - self.x;
+        height: cover.height;
         alignment: center;
-        if !root.small: Text {
-            text: "Continue Reading";
-            font-size: 12px;
-            font-weight: 600;
-            color: #ffffffa6;
-        }
-        if !root.small: Rectangle { height: 8px; }
         Text {
             text: root.book.title;
-            font-family: Theme.serif;
-            font-size: root.small ? 21px : 30px;
+            font-size: root.small ? 24px : root.book.title.character-count > 40 || cover.height < 330px ? 40px : 52px;
             font-weight: 700;
-            letter-spacing: -0.3px;
-            color: #ffffff;
+            letter-spacing: root.small ? -0.5px : -1.4px;
+            color: Theme.text;
             wrap: word-wrap;
             overflow: elide;
             min-height: 0px;
-            max-height: root.small ? 68px : 98px; // two lines
+            max-height: cover.height * 0.56;
         }
-        Rectangle { height: root.small ? 5px : 10px; }
+        Rectangle { height: root.small ? 6px : 12px; }
         Text {
-            text: root.book.author == "" ? root.book.format == "pdf" ? "PDF" : "Unknown author" : root.book.author;
-            font-size: 14px;
-            color: #ffffffb8;
+            text: root.book.author == "" ? root.book.format == "pdf" ? "PDF" : "" : root.book.author;
+            font-size: root.small ? 14px : 18px;
+            color: Theme.text;
+            opacity: 0.75;
             overflow: elide;
         }
-        Rectangle { height: root.small ? 13px : 24px; }
+        Rectangle { height: root.small ? 18px : cover.height < 330px ? 22px : 32px; }
         HorizontalLayout {
             alignment: start;
-            spacing: 12px;
-            VerticalLayout {
-                alignment: center;
-                Rectangle {
-                    width: root.small ? root.width * 0.26 : min(230px, root.width * 0.28);
-                    height: 5px;
-                    border-radius: 2.5px;
-                    background: #ffffff38;
-                    Rectangle {
-                        x: 0;
-                        width: max(parent.height, parent.width * min(1, root.book.progress));
-                        border-radius: parent.border-radius;
-                        background: Theme.contrast ? Theme.accent : #ffffff;
-                        animate width { duration: Theme.normal; easing: ease-out; }
-                    }
-                }
-            }
-            Text {
-                text: root.book.progress < 0.005 ? "Just started" : root.note != "" && !root.small ? Math.round(root.book.progress * 100) + "%   ·   " + root.note : Math.round(root.book.progress * 100) + "%";
-                font-size: 13px;
-                color: #ffffffb8;
-                vertical-alignment: center;
-            }
-        }
-        Rectangle { height: root.small ? 13px : 24px; }
-        HorizontalLayout {
-            alignment: start;
-            Rectangle {
-                height: 36px;
-                border-radius: 18px;
-                background: Theme.contrast ? Theme.accent : touch.pressed ? #ffffffd0 : #ffffff;
-                animate background { duration: Theme.fast; easing: ease-out; }
+            spacing: 20px;
+            pill := Rectangle {
+                height: root.small ? 38px : 46px;
+                border-radius: self.height / 2;
+                background: Theme.contrast ? Theme.accent : Theme.text;
+                opacity: button-touch.pressed ? 0.75 : button-touch.has-hover ? 0.9 : 1;
+                animate opacity { duration: Theme.fast; easing: ease-out; }
                 HorizontalLayout {
-                    padding-left: 20px;
-                    padding-right: 20px;
+                    padding-left: root.small ? 20px : 28px;
+                    padding-right: self.padding-left;
                     Text {
-                        text: "Continue";
-                        font-size: 14px;
+                        text: root.book.progress > 0 ? "Continue" : "Start Reading";
+                        font-size: root.small ? 14px : 16px;
                         font-weight: 600;
-                        color: Theme.contrast ? Theme.on-accent : root.deeper;
+                        color: Theme.contrast ? Theme.on-accent : Theme.background;
                         vertical-alignment: center;
                     }
                 }
+                button-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.launch(false); }
+                }
+                ring := FocusRing {
+                    radius: pill.border-radius;
+                    activated => { root.launch(true); }
+                    arrow(dx, dy) => {
+                        if (dy > 0) {
+                            root.leave-down();
+                        } else if (dy < 0) {
+                            root.leave-up();
+                        }
+                        return dy != 0;
+                    }
+                }
             }
-        }
-    }
-
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.launch(false); }
-        pointer-event(event) => {
-            if (!root.book.free && event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
-                BookMenu.show(root.book, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, false);
+            if root.book.progress > 0: Text {
+                text: root.book.progress < 0.005 ? "Just started"
+                    : Math.round(root.book.progress * 100) + "% read" + (root.note != "" && !root.small ? ", " + root.note : "");
+                font-size: root.small ? 13px : 15px;
+                color: Theme.text;
+                opacity: 0.75;
+                vertical-alignment: center;
             }
-        }
-    }
-    ring := FocusRing {
-        radius: root.border-radius;
-        activated => { root.launch(true); }
-        arrow(dx, dy) => {
-            if (dy > 0) {
-                root.leave-down();
-            }
-            return dy > 0;
         }
     }
 }
@@ -575,7 +516,7 @@ export component HeroCard inherits Rectangle {
 export component BookGrid inherits Flickable {
     in property <[BookItem]> books;
     // The least a cover may be wide; covers grow until the rows are full.
-    in property <length> min-card: Theme.compact ? 128px : 150px;
+    in property <length> min-card: Theme.compact ? 132px : 172px;
     in property <bool> page-active;
     // Bump to focus the current book, or the first one.
     in property <int> focus-request;
@@ -727,10 +668,42 @@ export component BookGrid inherits Flickable {
     }
 }
 
+component RowArrow inherits Rectangle {
+    in property <image> icon;
+    in property <string> name;
+    in property <bool> shown;
+    callback clicked;
+    accessible-role: button;
+    accessible-label: root.name;
+    accessible-action-default => { root.clicked(); }
+    width: 44px;
+    height: 44px;
+    border-radius: 22px;
+    visible: root.shown;
+    background: Theme.menu;
+    border-width: Theme.contrast ? 2px : 1px;
+    border-color: Theme.contrast ? Theme.separator : Theme.dark ? #ffffff26 : #00000014;
+    drop-shadow-blur: 14px;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-color: #00000066;
+    Icon {
+        source: root.icon;
+        size: touch.pressed ? 18px : touch.has-hover ? 24px : 20px;
+        animate size { duration: 200ms; easing: Motion.lift; }
+        tint: Theme.text;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 // A single horizontal row of books (Home).
 export component BookRow inherits Flickable {
     in property <[BookItem]> books;
     in property <length> card-width: 128px;
+    // Where the first book stands: the row itself runs from edge to edge.
+    in property <length> inset;
     in property <bool> page-active;
     // Bump to focus the current book.
     in property <int> focus-request;
@@ -746,7 +719,7 @@ export component BookRow inherits Flickable {
     property <int> menu-tick;
     property <int> at: max(0, min(current, books.length - 1));
 
-    property <length> gap: 28px;
+    property <length> gap: 26px;
 
     function select(i: int) {
         root.current = max(0, min(i, root.books.length - 1));
@@ -754,14 +727,23 @@ export component BookRow inherits Flickable {
         root.reveal(root.current * (root.card-width + root.gap));
     }
     function reveal(left: length) {
-        self.viewport-x = min(0px, min(8px - left, max(self.viewport-x, self.width - left - root.card-width - 8px)));
+        self.viewport-x = min(0px, min(-left, max(self.viewport-x, self.width - left - root.card-width - 2 * root.inset)));
     }
 
-    changed focus-request => { keys.focus(); }
+    changed focus-request => {
+        if (root.focus-request > 0) {
+            keys.focus();
+        }
+    }
+    // Along the row by what fits, whole books.
+    function turn(way: int) {
+        root.viewport-x = min(0px, max(root.width - root.viewport-width,
+            root.viewport-x - way * max(1, Math.floor((root.width - 2 * root.inset) / (root.card-width + root.gap))) * (root.card-width + root.gap)));
+    }
 
     height: card-width * 1.5 + 56px + 16px;
     viewport-height: self.height;
-    viewport-width: books.length * (card-width + gap);
+    viewport-width: 2 * inset + books.length * (card-width + gap) - gap;
     animate viewport-x { duration: Theme.normal; easing: ease-out; }
 
     keys := FocusScope {
@@ -838,7 +820,7 @@ export component BookRow inherits Flickable {
         menu-tick: root.menu-tick;
         page-active: root.page-active;
         cover-width: CoverArt.snap(root.card-width, 1phx);
-        x: CoverArt.snap(i * (root.card-width + root.gap), 1phx);
+        x: CoverArt.snap(root.inset + i * (root.card-width + root.gap), 1phx);
         y: 8px;
         open(id) => {
             KeyNav.opened-by-key = keys.has-focus;
@@ -846,5 +828,23 @@ export component BookRow inherits Flickable {
             root.current-id = id;
             root.open(id);
         }
+    }
+
+    // Arrows, where there is more. They stay put while the books move.
+    RowArrow {
+        x: 14px - root.viewport-x;
+        y: 8px + root.card-width * 0.75 - self.height / 2;
+        shown: root.viewport-x < -4px;
+        icon: Icons.chevron-left;
+        name: "Back along the shelf";
+        clicked => { root.turn(-1); }
+    }
+    RowArrow {
+        x: root.width - self.width - 14px - root.viewport-x;
+        y: 8px + root.card-width * 0.75 - self.height / 2;
+        shown: root.viewport-width + root.viewport-x > root.width + 4px;
+        icon: Icons.chevron-right;
+        name: "Further along the shelf";
+        clicked => { root.turn(1); }
     }
 }
