@@ -195,7 +195,7 @@
   `hyprctl output remove NAME` after. Debug builds: `LIVRE_PAGE=<n>` opens on sidebar page n (4 = Settings).
 - Keyboard navigation in the library window (2026-12-23, uncommitted on `m7/ai`): `KeyNav` global + `FocusRing` (Tab stop + ring;
   put one in every new control) + `PageScroll` in `components.slint`. `shell` FocusScope in `app.slint` holds focus otherwise and has
-  the shortcuts: Ctrl+1–6 pages, Ctrl+, settings, Ctrl+F search, Ctrl+O add; arrows enter the books. BookGrid/BookRow = one Tab
+  the shortcuts: Ctrl+1–7 pages (sidebar order), Ctrl+, settings, Ctrl+F search, Ctrl+O add; arrows enter the books. BookGrid/BookRow = one Tab
   stop, `current` follows the book id. Slint gotchas: a focused item that is hidden/destroyed/scrolled away kills all key input
   (call `KeyNav.reset()` first), and Tab skips off-screen items. Reader panels (Contents, Aa) aren't keyboard-navigable yet.
 - UI polish (2026-12-23, uncommitted on `m7/ai`): Home `HeroCard` (first of `reading-books`, washed with the cover's average colour;
@@ -207,7 +207,7 @@
   turns after ≥3 s count as read), `time_left`, `show` fills `StatsState`. `reader/reading.rs` saves every 15 s, checks the goal,
   marks a book finished when its last page is *read* to (not scrubbed). `PageSource::labels().place` = page/total/chapter_left.
   Also saved on quit (`reader::save_on_exit`); `stats::install` returns the midnight timer. `StatsState.celebrate(title, detail)`
-  = the card for goal met / book finished. UI `ui/stats.slint`: GoalChip (Home), StatsPage (page 5, Ctrl+5; Settings is now Ctrl+6 or Ctrl+,), GoalCelebration overlay.
+  = the card for goal met / book finished. UI `ui/stats.slint`: GoalChip (Home), StatsPage (page 5, Ctrl+6), GoalCelebration overlay.
   `db::open` is serialised in-process (fixed "database is locked" on first start). Slint: `Path` insets its viewbox by half the
   stroke; an `animate` duration conditional on the property that triggers it reads as 0.
 - Gemini + polish round 2 (2026-12-23, uncommitted on `m7/ai`): `livre_ai::Provider` (models, key names, `client()`), `gemini.rs` (SSE),
@@ -255,7 +255,7 @@
 - Library look (user, 2026-12-26: "still looks basic"): Literata for page titles and `ShelfTitle`s, quiet neutral `Theme.selection` (accent only on icons), blurred
   cover behind the big card (`CoverArt.backdrop`), no book twice on Home, no NEW badges. Book actions live in `BookMenu` (right click, dots, Menu key; Delete
   removes). Reader controls are floating `Island`s, not full-width bars. Test library: Project Gutenberg EPUBs with real covers show flaws the samples hide.
-- Natural voices (user, 2026-12-26: "basic ass voice"): Piper (separate program, MIT, 2023.11.14-2) + 4 freely licensed English voices, downloaded on
+- Natural voices (user, 2026-12-26: "basic ass voice"): Piper (separate program, MIT, 2023.11.14-2) + 3 freely licensed English voices, downloaded on
   request to `<data>/voices` (`voices.rs`, checksums pinned); offline. `livre-tts/natural.rs` = engine thread (JSON lines → WAV) + playing thread, next piece
   made ahead (`Speaker::prepare`; the app must later `speak` exactly that text); word times are estimated. Linux plays through pw-play/paplay/aplay (no sound
   library linked). Picker: only in the reader (`VoiceSheet` over the player). `Voices::choose` runs borrowed: `set_voice` must not call back in.
@@ -263,6 +263,13 @@
 - Piper on Windows needs msvcp140/vcruntime140(_1).dll, which not every PC has: embedded from `vendor/vcruntime` and put beside the engine (`add_runtime`).
 - Voices are pinned to piper-voices **v1.0.0**: many on `main` were retrained for Piper 1.5 and the engine quits on their settings (Windows: error c0000409).
   Before changing a voice or the engine, run every voice through the engine, on Windows too.
+- Voices: also check what a voice was *made from*: Arthur (0.3.4–0.3.6) was built on "lessac" (research only) and is gone.
+- Free Books (user, 2026-12-26; page 6, Ctrl+4): Project Gutenberg only. `free_books.rs`: `PICKS` = hand-picked shelf (Home shows it while the library
+  has < 8 books), their CSV list → `<data>/free-books/list.db` (`livre_core::catalogue`, FTS5, refreshed monthly, only once the page is visited), EPUBs and
+  small covers straight from gutenberg.org. Their drawn neon covers are recognised (`covers::is_stand_in`) and dropped for ours. `BookItem.free`/`note`.
+- Covers (user, 2026-12-26): `covers.rs` asks Open Library for books without one (title *and* author must match, one a second, asked once per book:
+  `cover_asked`); a cover from the file is never replaced on its own. "Change Cover" in `BookMenu` → `CoverSheet`. Settings → Covers.
+- Clicking through the app unseen: rootful Xwayland :9 on a headless output, XTest from Python, `ffmpeg -f x11grab -i :9` for pictures.
 - **No Frankenstein** (user, 2026-12-26): few choices, one place for each thing, no catalogues; tidy what exists before adding features.
 - Main-thread stack: `raise_stack_limit` (Linux, 64 MB) + `/STACK` in build.rs (Windows): `AppWindow::init` needs >8 MB in debug builds.
 - The Linux laptop has 5.7 GB RAM and `/tmp` is RAM: no Livre binaries in `/tmp`; build with `-j 2` in a capped `systemd-run --user --scope`.

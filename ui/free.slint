@@ -1,0 +1,154 @@
+// Free books from Project Gutenberg (free_books.rs).
+import { Theme, Icons } from "theme.slint";
+import { EmptyState, KeyNav, PageHeader, PrimaryButton, SearchField, Segmented } from "components.slint";
+import { BookGrid, BookItem } from "books.slint";
+
+export global FreeState {
+    // On the page, and on Home while the library is small.
+    in property <[BookItem]> books;
+    in property <[BookItem]> home;
+    in-out property <string> search;
+    in-out property <int> subject; // 0 all
+    // The list of all books: here, on its way (0..1), or not to be had.
+    in property <bool> ready;
+    in property <bool> failed;
+    in property <float> progress;
+    in property <string> total; // "78,572"
+    callback visited();
+    callback query();
+    callback get-list();
+    // Get the book, or read it if it's in the library.
+    callback choose(int);
+}
+
+export component FreePage inherits Rectangle {
+    in property <bool> active;
+
+    property <int> grid-request;
+    property <int> results-request;
+    property <int> search-request;
+    public function focus-books() {
+        root.grid-request += 1;
+    }
+    public function focus-search() {
+        root.search-request += 1;
+    }
+    changed active => {
+        if (root.active) {
+            FreeState.visited();
+        }
+    }
+    init => {
+        if (root.active) {
+            FreeState.visited();
+        }
+    }
+
+    property <bool> asked: FreeState.search != "" || FreeState.subject != 0;
+    property <bool> wide: root.width >= 860px;
+    property <string> placeholder: FreeState.total != "" ? "Search " + FreeState.total + " free books" : "Search free books";
+    property <[string]> subjects: ["All", "Mystery", "Adventure", "Sci-Fi", "Romance", "Ideas"];
+
+    VerticalLayout {
+        padding: Theme.page-padding;
+        // The grid keeps the rest for its scroll bar.
+        padding-right: Theme.page-padding - 14px;
+        padding-bottom: 0px;
+        spacing: 18px;
+
+        PageHeader {
+            padding-right: 14px;
+            title: "Free Books";
+            subtitle: !root.wide ? "Project Gutenberg. Public domain in the US." : "From Project Gutenberg. Public domain in the US; elsewhere, check your country's rules.";
+        }
+
+        if root.wide: HorizontalLayout {
+            padding-right: 14px;
+            spacing: 12px;
+            SearchField {
+                width: min(320px, root.width - 2 * Theme.page-padding - 480px);
+                placeholder: root.placeholder;
+                text <=> FreeState.search;
+                edited => { FreeState.query(); }
+                focus-request: root.search-request;
+                leave => { root.results-request += 1; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Segmented {
+                name: "Subject";
+                slot: 76px;
+                options: root.subjects;
+                selected <=> FreeState.subject;
+                changed => { FreeState.query(); }
+            }
+        }
+        if !root.wide: VerticalLayout {
+            padding-right: 14px;
+            spacing: 10px;
+            SearchField {
+                placeholder: root.placeholder;
+                text <=> FreeState.search;
+                edited => { FreeState.query(); }
+                focus-request: root.search-request;
+                leave => { root.results-request += 1; }
+            }
+            HorizontalLayout {
+                alignment: start;
+                Segmented {
+                    name: "Subject";
+                    slot: min(76px, (root.width - 2 * Theme.page-padding - 4px) / 6);
+                    options: root.subjects;
+                    selected <=> FreeState.subject;
+                    changed => { FreeState.query(); }
+                }
+            }
+        }
+
+        // Asked before the list is here.
+        if root.asked && FreeState.books.length == 0 && !FreeState.ready && !FreeState.failed: EmptyState {
+            vertical-stretch: 1;
+            icon: Icons.free;
+            title: "Getting the list of books";
+            message: "This happens once. After that, searching works offline.";
+            Rectangle {
+                width: 200px;
+                height: 4px;
+                border-radius: 2px;
+                background: Theme.separator;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * FreeState.progress;
+                    border-radius: 2px;
+                    background: Theme.accent;
+                    animate width { duration: Theme.normal; easing: ease-out; }
+                }
+            }
+        }
+        if root.asked && FreeState.books.length == 0 && FreeState.failed: EmptyState {
+            vertical-stretch: 1;
+            icon: Icons.free;
+            title: "Couldn't get the list of books";
+            message: "Livre needs the internet for this, just once.";
+            PrimaryButton {
+                text: "Try Again";
+                clicked => { KeyNav.reset(); FreeState.get-list(); }
+            }
+        }
+        if root.asked && FreeState.books.length == 0 && FreeState.ready: EmptyState {
+            vertical-stretch: 1;
+            icon: Icons.search;
+            title: "No matches";
+            message: "Only books old enough to be free are here.\nTry a title or an author.";
+        }
+
+        if FreeState.books.length > 0: BookGrid {
+            vertical-stretch: 1;
+            page-active: root.active;
+            books: FreeState.books;
+            focus-request: root.grid-request;
+            focus-first-request: root.results-request;
+            leave-up => { root.focus-search(); }
+            open(id) => { FreeState.choose(id); }
+        }
+    }
+}

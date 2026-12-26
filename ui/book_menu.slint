@@ -2,9 +2,10 @@
 import { Theme, Icons } from "theme.slint";
 import { Icon, KeyNav } from "components.slint";
 import { BookMenu } from "books.slint";
+import { CoverState } from "covers.slint";
 
 struct MenuEntry {
-    action: int, // 0 open · 1 finished · 2 unread · 3 show the file · 4 remove
+    action: int, // 0 open · 1 finished · 2 unread · 3 show the file · 4 remove · 5 change the cover
     label: string,
     icon: image,
 }
@@ -21,15 +22,16 @@ export component BookMenuLayer inherits Rectangle {
     property <length> row-height: 34px;
 
     property <MenuEntry> file: { action: 3, label: "Show in Folder", icon: Icons.folder };
+    property <MenuEntry> cover: { action: 5, label: "Change Cover", icon: Icons.picture };
     property <MenuEntry> unread: { action: 2, label: "Mark as Unread", icon: Icons.circle };
     property <MenuEntry> finished: { action: 1, label: "Mark as Finished", icon: Icons.check };
     property <MenuEntry> remove: { action: 4, label: "Remove from Library", icon: Icons.trash };
     property <MenuEntry> again: { action: 0, label: "Read Again", icon: Icons.book };
     property <MenuEntry> start: { action: 0, label: "Start Reading", icon: Icons.book };
     property <MenuEntry> resume: { action: 0, label: "Continue Reading", icon: Icons.book };
-    property <[MenuEntry]> when-finished: [again, unread, file, remove];
-    property <[MenuEntry]> when-new: [start, finished, file, remove];
-    property <[MenuEntry]> when-started: [resume, finished, unread, file, remove];
+    property <[MenuEntry]> when-finished: [again, unread, cover, file, remove];
+    property <[MenuEntry]> when-new: [start, finished, cover, file, remove];
+    property <[MenuEntry]> when-started: [resume, finished, unread, cover, file, remove];
     property <[MenuEntry]> entries: BookMenu.book.finished ? when-finished : BookMenu.book.is-new ? when-new : when-started;
 
     function close() {
@@ -49,6 +51,9 @@ export component BookMenuLayer inherits Rectangle {
             BookMenu.unread(BookMenu.book.id);
         } else if (action == 3) {
             BookMenu.show-file(BookMenu.book.id);
+        } else if (action == 5) {
+            CoverState.title = BookMenu.book.title;
+            CoverState.choose-for(BookMenu.book.id);
         } else {
             BookMenu.remove(BookMenu.book.id);
         }

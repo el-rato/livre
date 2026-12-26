@@ -123,6 +123,21 @@ pub struct Settings {
     pub stats: StatsPrefs,
     pub quote: QuotePrefs,
     pub updates: UpdatePrefs,
+    pub covers: CoverPrefs,
+}
+
+/// Covers for books that come without one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CoverPrefs {
+    /// Ask Open Library for them.
+    pub find: bool,
+}
+
+impl Default for CoverPrefs {
+    fn default() -> Self {
+        Self { find: true }
+    }
 }
 
 /// Looking for new versions of Livre.
@@ -286,6 +301,7 @@ mod tests {
                 ..QuotePrefs::default()
             },
             updates: UpdatePrefs { check: false },
+            covers: CoverPrefs { find: false },
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);

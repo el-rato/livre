@@ -5,6 +5,7 @@ import { CardSurface, EmptyState, FocusRing, GhostButton, Icon, KeyNav, PageHead
 import { BookGrid, BookItem, BookRow, HeroCard } from "books.slint";
 import { AiSettings } from "ai.slint";
 import { GoalCard, GoalChip } from "stats.slint";
+import { FreeState } from "free.slint";
 
 // Home while the library is small: an invitation instead of an empty page.
 component AddBooksCard inherits CardSurface {
@@ -99,16 +100,28 @@ export component HomePage inherits Rectangle {
     callback add-books;
     callback add-folder;
     callback show-stats;
+    callback show-free;
     callback open(int);
 
     property <int> hero-request;
     property <int> more-request;
     property <int> recent-request;
+    property <int> free-request;
+    // Down from the books being read.
+    function below-reading() {
+        if (root.recent-books.length > 0) {
+            root.recent-request += 1;
+        } else {
+            root.free-request += 1;
+        }
+    }
     public function focus-books() {
         if (root.reading-books.length > 0) {
             root.hero-request += 1;
-        } else {
+        } else if (root.recent-books.length > 0) {
             root.recent-request += 1;
+        } else {
+            root.free-request += 1;
         }
     }
 
@@ -132,7 +145,9 @@ export component HomePage inherits Rectangle {
             }
 
             Rectangle {
-                height: root.wide ? 300px : root.reading-books.length > 0 ? 208px : 220px;
+                // As tall as the card makes itself.
+                height: root.wide || (root.reading-books.length > 0 && root.hero-width >= 620px) ? 300px
+                    : root.reading-books.length > 0 ? 208px : 220px;
                 if root.reading-books.length > 0: HeroCard {
                     x: 0;
                     width: root.hero-width;
@@ -144,7 +159,7 @@ export component HomePage inherits Rectangle {
                         if (root.more-books.length > 0) {
                             root.more-request += 1;
                         } else {
-                            root.recent-request += 1;
+                            root.below-reading();
                         }
                     }
                     open(id) => { root.open(id); }
@@ -185,7 +200,7 @@ export component HomePage inherits Rectangle {
                     page-active: root.active;
                     focus-request: root.more-request;
                     leave-up => { root.hero-request += 1; }
-                    leave-down => { root.recent-request += 1; }
+                    leave-down => { root.below-reading(); }
                     open(id) => { root.open(id); }
                 }
             }
@@ -211,7 +226,36 @@ export component HomePage inherits Rectangle {
                             root.hero-request += 1;
                         }
                     }
+                    leave-down => { root.free-request += 1; }
                     open(id) => { root.open(id); }
+                }
+            }
+
+            // A small library: something to fill it with, one click away.
+            if FreeState.home.length > 0: ShelfTitle {
+                text: "Free Classics";
+                action: "Free Books";
+                clicked => { root.show-free(); }
+            }
+            if FreeState.home.length > 0: Rectangle {
+                height: shelf-free-books.height;
+                shelf-free-books := BookRow {
+                    x: 0;
+                    width: parent.width + Theme.page-padding;
+                    books: FreeState.home;
+                    card-width: Theme.compact ? 116px : 136px;
+                    page-active: root.active;
+                    focus-request: root.free-request;
+                    leave-up => {
+                        if (root.recent-books.length > 0) {
+                            root.recent-request += 1;
+                        } else if (root.more-books.length > 0) {
+                            root.more-request += 1;
+                        } else {
+                            root.hero-request += 1;
+                        }
+                    }
+                    open(id) => { FreeState.choose(id); }
                 }
             }
 

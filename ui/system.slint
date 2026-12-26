@@ -1,6 +1,7 @@
 // Settings about Livre and the system: which files it opens, problem reports.
 import { Theme, Icons } from "theme.slint";
 import { Toggle } from "ai.slint";
+import { CoverSettings } from "covers.slint";
 import { GhostButton, Icon, KeyNav, RowLine, SettingsGroup, SettingsRow } from "components.slint";
 
 // Where looking for a new version has got to.
@@ -127,6 +128,7 @@ export component SystemSettings inherits VerticalLayout {
     alignment: start;
     spacing: 22px;
 
+    CoverSettings { }
     UpdateSettings { }
 
     SettingsGroup {
