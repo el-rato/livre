@@ -261,6 +261,8 @@
   library linked). Picker: only in the reader (`VoiceSheet` over the player). `Voices::choose` runs borrowed: `set_voice` must not call back in.
   Silent test: put a fake `pw-play` that sleeps first in PATH; `LIVRE_VOICES=<dir> LIVRE_VOICE=<x.onnx> cargo test -p livre-tts real_voice`.
 - Piper on Windows needs msvcp140/vcruntime140(_1).dll, which not every PC has: embedded from `vendor/vcruntime` and put beside the engine (`add_runtime`).
+- Voices are pinned to piper-voices **v1.0.0**: many on `main` were retrained for Piper 1.5 and the engine quits on their settings (Windows: error c0000409).
+  Before changing a voice or the engine, run every voice through the engine, on Windows too.
 - **No Frankenstein** (user, 2026-12-26): few choices, one place for each thing, no catalogues; tidy what exists before adding features.
 - Main-thread stack: `raise_stack_limit` (Linux, 64 MB) + `/STACK` in build.rs (Windows): `AppWindow::init` needs >8 MB in debug builds.
 - The Linux laptop has 5.7 GB RAM and `/tmp` is RAM: no Livre binaries in `/tmp`; build with `-j 2` in a capped `systemd-run --user --scope`.

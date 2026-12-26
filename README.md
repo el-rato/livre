@@ -32,8 +32,8 @@ Releases page.
 
 Read Aloud can use natural voices that run on your computer. Livre downloads them when you choose one: the
 [Piper](https://github.com/rhasspy/piper) engine (MIT, with espeak-ng, GPL-3.0) and voices from
-[piper-voices](https://huggingface.co/rhasspy/piper-voices): Kristin and Norman (public domain),
-Cori (CC BY 4.0, Hi-Fi TTS, NVIDIA) and Arthur (CC BY-SA 4.0, OpenSLR 83).
+[piper-voices](https://huggingface.co/rhasspy/piper-voices): Kristin, Norman and
+Cori (public domain, LibriVox) and Arthur (CC BY-SA 4.0, OpenSLR 83).
 
 ## Build & run
 
