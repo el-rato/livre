@@ -2,8 +2,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ai;
+mod covers;
 mod crash;
 mod file_types;
+mod free_books;
 mod library_ui;
 mod logging;
 mod pdfium;
@@ -81,6 +83,8 @@ fn main() -> anyhow::Result<()> {
     let _midnight = stats::install(&ui, &paths);
     quote::install(&ui, &paths);
     voices::install(&ui, &paths);
+    covers::install(&ui, &paths);
+    free_books::install(&ui, &paths);
     let reader = reader::install(&ui, &paths);
     let _library = library_ui::install(&ui, &paths, reader).context("opening the library")?;
     install_drag_and_drop(&ui, &paths);

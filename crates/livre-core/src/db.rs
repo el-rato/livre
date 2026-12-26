@@ -107,6 +107,12 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE books ADD COLUMN removed_at INTEGER;
     "#,
+    // v8: the book's number at Project Gutenberg, if it came from there, and
+    // whether a cover was looked for online (1), so that it's asked only once.
+    r#"
+    ALTER TABLE books ADD COLUMN gutenberg INTEGER;
+    ALTER TABLE books ADD COLUMN cover_asked INTEGER NOT NULL DEFAULT 0;
+    "#,
 ];
 
 /// One connection sets up the database at a time: at startup the window and a

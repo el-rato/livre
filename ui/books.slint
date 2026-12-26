@@ -12,6 +12,10 @@ export struct BookItem {
     progress: float,
     is-new: bool,
     finished: bool,
+    // Not in the library: a free book on offer. `id` is its own, and `note`
+    // says what a click does ("Get"), or how far it is.
+    free: bool,
+    note: string,
 }
 
 // The menu of one book, drawn by the window over everything (book_menu.slint).
@@ -72,6 +76,7 @@ export global BookName {
     public pure function of(book: BookItem) -> string {
         book.title + (book.author != "" ? ", by " + book.author : "")
             + (book.progress > 0 ? ", " + Math.round(book.progress * 100) + "% read" : "")
+            + (book.free ? ", free, " + book.note : "")
     }
 }
 
@@ -231,7 +236,9 @@ export component BookCard inherits Rectangle {
     callback open(int);
 
     function launch() {
-        cover.arm-zoom();
+        if (!root.book.free) {
+            cover.arm-zoom();
+        }
         root.open(root.book.id);
     }
     changed enter-tick => {
@@ -247,6 +254,9 @@ export component BookCard inherits Rectangle {
         }
     }
     function menu(by-key: bool) {
+        if (root.book.free) {
+            return;
+        }
         BookMenu.show(root.book, touch.absolute-position.x + more.x, touch.absolute-position.y + more.y + more.height + 4px, by-key);
     }
     property <bool> hovered: touch.has-hover || more-touch.has-hover;
@@ -323,7 +333,13 @@ export component BookCard inherits Rectangle {
                 overflow: elide;
                 horizontal-stretch: 1;
             }
-            Text {
+            if root.book.free: Text {
+                text: root.book.note;
+                font-size: 12px;
+                font-weight: 600;
+                color: Theme.accent;
+            }
+            if !root.book.free: Text {
                 text: root.book.finished ? "Finished" : root.book.progress > 0 ? Math.round(root.book.progress * 100) + "%" : "";
                 font-size: 12px;
                 color: Theme.text-secondary;
@@ -348,7 +364,7 @@ export component BookCard inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.launch(); }
         pointer-event(event) => {
-            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+            if (!root.book.free && event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
                 BookMenu.show(root.book, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, false);
             }
         }
@@ -356,6 +372,7 @@ export component BookCard inherits Rectangle {
 
     // The dots: everything else that can be done with the book.
     more := Rectangle {
+        visible: !root.book.free;
         x: root.cover-width - self.width;
         y: root.max-cover-height + 25px;
         width: 28px;
@@ -537,7 +554,7 @@ export component HeroCard inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.launch(false); }
         pointer-event(event) => {
-            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+            if (!root.book.free && event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
                 BookMenu.show(root.book, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, false);
             }
         }
@@ -667,7 +684,7 @@ export component BookGrid inherits Flickable {
                 root.menu-tick += 1;
                 return accept;
             }
-            if (event.text == Key.Delete && !event.repeat && root.books.length > 0) {
+            if (event.text == Key.Delete && !event.repeat && root.books.length > 0 && !root.books[root.at].free) {
                 BookMenu.remove(root.books[root.at].id);
                 return accept;
             }
@@ -797,7 +814,7 @@ export component BookRow inherits Flickable {
                 root.menu-tick += 1;
                 return accept;
             }
-            if (event.text == Key.Delete && !event.repeat && root.books.length > 0) {
+            if (event.text == Key.Delete && !event.repeat && root.books.length > 0 && !root.books[root.at].free) {
                 BookMenu.remove(root.books[root.at].id);
                 return accept;
             }

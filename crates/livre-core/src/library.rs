@@ -3,6 +3,7 @@
 //! One `Library` owns one SQLite connection. It is `Send` but not `Sync`: the UI
 //! thread keeps one, and each background worker opens its own (WAL mode).
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
@@ -407,6 +408,90 @@ impl Library {
         result
             .inspect_err(|err| tracing::warn!(%err, hash, "could not save cover"))
             .ok()
+    }
+
+    /// Books without a cover, for which none was looked for yet.
+    pub fn wanting_cover(&self) -> Result<Vec<Book>> {
+        self.select_where("cover_path IS NULL AND cover_asked = 0", 10_000)
+    }
+
+    /// A cover was looked for: don't ask again on our own.
+    pub fn cover_asked(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("UPDATE books SET cover_asked = 1 WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Give a book another cover. `name` tells this picture from others, as
+    /// covers are remembered by their file. False if it isn't a picture.
+    pub fn set_cover(&self, id: i64, name: &str, picture: &[u8]) -> Result<bool> {
+        let Some(book) = self.get(id)? else {
+            return Ok(false);
+        };
+        let file = format!("{}-{name}", book.hash);
+        let Some(path) = self.save_cover(&file, picture) else {
+            return Ok(false);
+        };
+        self.replace_cover(&book, Some(&path))?;
+        Ok(true)
+    }
+
+    /// Back to the cover in the book's own file, or none if it has none.
+    pub fn reset_cover(&self, id: i64) -> Result<()> {
+        let Some(book) = self.get(id)? else {
+            return Ok(());
+        };
+        let own = self.own_cover(&book);
+        let path = own.and_then(|bytes| self.save_cover(&book.hash, &bytes));
+        self.replace_cover(&book, path.as_deref())
+    }
+
+    /// The cover it came with is no cover: as if it had none.
+    pub fn drop_cover(&self, id: i64) -> Result<()> {
+        let Some(book) = self.get(id)? else {
+            return Ok(());
+        };
+        self.replace_cover(&book, None)?;
+        self.conn
+            .execute("UPDATE books SET cover_asked = 0 WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// The cover in the book's own file.
+    pub fn own_cover(&self, book: &Book) -> Option<Vec<u8>> {
+        extract_metadata(book.format, &book.file_path).cover
+    }
+
+    fn replace_cover(&self, book: &Book, path: Option<&Path>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE books SET cover_path = ?2, cover_asked = 1 WHERE id = ?1",
+            params![book.id, path.map(|p| p.to_string_lossy().into_owned())],
+        )?;
+        if let Some(old) = &book.cover_path
+            && Some(old.as_path()) != path
+            && old.starts_with(self.paths.covers())
+        {
+            let _ = fs::remove_file(old);
+        }
+        Ok(())
+    }
+
+    /// This book is number `number` at Project Gutenberg.
+    pub fn set_gutenberg(&self, id: i64, number: u32) -> Result<()> {
+        self.conn.execute(
+            "UPDATE books SET gutenberg = ?2 WHERE id = ?1",
+            params![id, number],
+        )?;
+        Ok(())
+    }
+
+    /// The books in the library that came from Project Gutenberg, by number.
+    pub fn from_gutenberg(&self) -> Result<HashMap<u32, i64>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT gutenberg, id FROM books WHERE gutenberg IS NOT NULL AND removed_at IS NULL",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn get(&self, id: i64) -> Result<Option<Book>> {
@@ -971,6 +1056,65 @@ mod tests {
             panic!()
         };
         assert!(second.file_path.ends_with("Jane Austen/Emma (2).epub"));
+    }
+
+    #[test]
+    fn covers_can_be_changed_and_put_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::open(&AppPaths::at(tmp.path().join("data")).unwrap()).unwrap();
+        let mut ids = Vec::new();
+        for (name, with_cover) in [("Plain", false), ("Fancy", true)] {
+            let src = tmp.path().join(format!("{name}.epub"));
+            write_epub(&src, name, "Ann Author", with_cover);
+            let ImportOutcome::Added(book) = lib.import(&src).unwrap() else {
+                panic!("not added");
+            };
+            ids.push(book.id);
+        }
+        let cover = |id: i64| lib.get(id).unwrap().unwrap().cover_path;
+        let wanting = |lib: &Library| lib.wanting_cover().unwrap().len();
+        assert_eq!(wanting(&lib), 1, "only the plain one");
+
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(20, 30, image::Rgb([200, 10, 10]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let png = png.into_inner();
+        let own = cover(ids[1]).unwrap();
+        for id in &ids {
+            assert!(lib.set_cover(*id, "ol42", &png).unwrap());
+            assert!(cover(*id).unwrap().is_file());
+        }
+        assert_eq!(wanting(&lib), 0);
+        assert!(!own.exists(), "the old picture is gone");
+        assert!(!lib.set_cover(ids[0], "ol43", b"<html>").unwrap());
+        assert!(
+            cover(ids[0]).unwrap().is_file(),
+            "kept when the new one is bad"
+        );
+
+        for id in &ids {
+            lib.reset_cover(*id).unwrap();
+        }
+        assert_eq!(cover(ids[0]), None);
+        assert_eq!(cover(ids[1]), Some(own.clone()));
+        assert!(own.is_file());
+        assert_eq!(wanting(&lib), 0, "asked for already");
+    }
+
+    #[test]
+    fn remembers_books_from_gutenberg() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::open(&AppPaths::at(tmp.path().join("data")).unwrap()).unwrap();
+        let src = tmp.path().join("a.epub");
+        write_epub(&src, "Emma", "Jane Austen", true);
+        let ImportOutcome::Added(book) = lib.import(&src).unwrap() else {
+            panic!("not added");
+        };
+        lib.set_gutenberg(book.id, 158).unwrap();
+        assert_eq!(lib.from_gutenberg().unwrap().get(&158), Some(&book.id));
+        lib.remove(book.id).unwrap();
+        assert!(lib.from_gutenberg().unwrap().is_empty());
     }
 
     #[test]

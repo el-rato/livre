@@ -9,11 +9,13 @@ import { SystemState, UpdateStep } from "system.slint";
 import { GoalCelebration, StatBar, StatsPage, StatsState } from "stats.slint";
 import { ReaderView, ReaderState, TocItem, ReaderSwatch, ReaderColors, ThumbItem, ScrollPage, PageRect, NoteItem, DefineRow, DefineWord, SearchRow } from "reader.slint";
 
+import { FreePage, FreeState } from "free.slint";
+import { CoverChoice, CoverSheet, CoverState } from "covers.slint";
 import { QuoteStudio, QuoteState, QuoteSwatch } from "quote.slint";
 
-export { VoiceRow, VoiceState, BookMenu, RemovedBook, QuoteState, QuoteSwatch, SystemState, UpdateStep, HighlightRow, AiState, AiAnswer, AiGloss, StatBar, StatsState, Theme, ThemeMode, BookItem, CoverArt, ReaderState, TocItem, ReaderSwatch, ReaderColors, ThumbItem, ScrollPage, PageRect, NoteItem, DefineRow, SearchRow }
+export { CoverZoom, FreeState, CoverChoice, CoverState, VoiceRow, VoiceState, BookMenu, RemovedBook, QuoteState, QuoteSwatch, SystemState, UpdateStep, HighlightRow, AiState, AiAnswer, AiGloss, StatBar, StatsState, Theme, ThemeMode, BookItem, CoverArt, ReaderState, TocItem, ReaderSwatch, ReaderColors, ThumbItem, ScrollPage, PageRect, NoteItem, DefineRow, SearchRow }
 
-// Pages: 0 Home · 1 Library · 2 PDFs · 3 Highlights · 4 Settings · 5 Stats
+// Pages: 0 Home · 1 Library · 2 PDFs · 3 Highlights · 4 Settings · 5 Stats · 6 Free Books
 component PageHost inherits Rectangle {
     in property <bool> active;
     opacity: active ? 1 : 0;
@@ -170,6 +172,8 @@ export component AppWindow inherits Window {
             pdfs.focus-books();
         } else if (root.page == 5) {
             stats.focus-books();
+        } else if (root.page == 6) {
+            free.focus-books();
         }
     }
 
@@ -182,10 +186,12 @@ export component AppWindow inherits Window {
         } else if (item == 2) {
             side2.grab-focus();
         } else if (item == 3) {
-            side3.grab-focus();
+            side6.grab-focus();
         } else if (item == 4) {
-            side5.grab-focus();
+            side3.grab-focus();
         } else if (item == 5) {
+            side5.grab-focus();
+        } else if (item == 6) {
             side4.grab-focus();
         }
     }
@@ -249,6 +255,10 @@ export component AppWindow inherits Window {
         key-pressed(event) => {
             if (event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift) {
                 if (event.text == "f" || event.text == "F") {
+                    if (root.page == 6) {
+                        free.focus-search();
+                        return accept;
+                    }
                     root.go(1, false);
                     library.focus-search();
                     return accept;
@@ -260,9 +270,10 @@ export component AppWindow inherits Window {
                 if (event.text == "1") { root.go(0, false); return accept; }
                 if (event.text == "2") { root.go(1, false); return accept; }
                 if (event.text == "3") { root.go(2, false); return accept; }
-                if (event.text == "4") { root.go(3, false); return accept; }
-                if (event.text == "5") { root.go(5, false); return accept; }
-                if (event.text == "6" || event.text == ",") { root.go(4, false); return accept; }
+                if (event.text == "4") { root.go(6, false); return accept; }
+                if (event.text == "5") { root.go(3, false); return accept; }
+                if (event.text == "6") { root.go(5, false); return accept; }
+                if (event.text == "7" || event.text == ",") { root.go(4, false); return accept; }
             }
             if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) {
                 return reject;
@@ -354,20 +365,27 @@ export component AppWindow inherits Window {
                         clicked => { root.go(2, self.focused); }
                         step(d) => { root.focus-sidebar(2 + d); }
                     }
+                    side6 := SidebarItem {
+                        icon: Icons.free;
+                        label: "Free Books";
+                        selected: root.page == 6;
+                        clicked => { root.go(6, self.focused); }
+                        step(d) => { root.focus-sidebar(3 + d); }
+                    }
                     SidebarHeading { text: "Your Reading"; }
                     side3 := SidebarItem {
                         icon: Icons.highlight;
                         label: "Highlights";
                         selected: root.page == 3;
                         clicked => { root.go(3, self.focused); }
-                        step(d) => { root.focus-sidebar(3 + d); }
+                        step(d) => { root.focus-sidebar(4 + d); }
                     }
                     side5 := SidebarItem {
                         icon: Icons.stats;
                         label: "Stats";
                         selected: root.page == 5;
                         clicked => { root.go(5, self.focused); }
-                        step(d) => { root.focus-sidebar(4 + d); }
+                        step(d) => { root.focus-sidebar(5 + d); }
                     }
                     Rectangle { vertical-stretch: 1; }
                     side4 := SidebarItem {
@@ -375,7 +393,7 @@ export component AppWindow inherits Window {
                         label: "Settings";
                         selected: root.page == 4;
                         clicked => { root.go(4, self.focused); }
-                        step(d) => { root.focus-sidebar(5 + d); }
+                        step(d) => { root.focus-sidebar(6 + d); }
                     }
                 }
             }
@@ -403,6 +421,7 @@ export component AppWindow inherits Window {
                         add-folder => { root.add-folder(); }
                         browse-library => { root.go(1, false); }
                         show-stats => { root.go(5, false); }
+                        show-free => { root.go(6, false); }
                         open(id) => { root.open(id); }
                     }
                 }
@@ -428,6 +447,10 @@ export component AppWindow inherits Window {
                         add-books => { root.add-books(); }
                         open(id) => { root.open(id); }
                     }
+                }
+                PageHost {
+                    active: root.page == 6;
+                    free := FreePage { active: root.page == 6; }
                 }
                 PageHost {
                     active: root.page == 3;
@@ -569,6 +592,12 @@ export component AppWindow inherits Window {
             CoverZoom.book = { }; // the menu covered it: nothing to zoom from
             root.open(id);
         }
+        closed => { shell.focus(); }
+    }
+
+    CoverSheet {
+        width: root.width;
+        height: root.height;
         closed => { shell.focus(); }
     }
 

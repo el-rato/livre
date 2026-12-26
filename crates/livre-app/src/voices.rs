@@ -36,8 +36,8 @@ const ENGINE_BYTES: u64 = 26_000_000;
 const MODEL_BYTES: u64 = 63_300_000;
 const SAMPLE: &str = "This is how I sound when I read your books to you.";
 
-/// A natural voice that can be downloaded. All are free to use: public
-/// domain, CC0, CC BY or CC BY-SA (see README.md).
+/// A natural voice that can be downloaded. Only voices that are free to use,
+/// and that weren't built on top of one that isn't (see README.md).
 struct Natural {
     id: &'static str,
     name: &'static str,
@@ -51,7 +51,7 @@ struct Natural {
 }
 
 /// A few, not a catalogue.
-const NATURAL: [Natural; 4] = [
+const NATURAL: [Natural; 3] = [
     Natural {
         id: "kristin",
         name: "Kristin",
@@ -78,15 +78,6 @@ const NATURAL: [Natural; 4] = [
         model: "1899f98e5fb8310154f3c2973f4b8a929ba7245e722b3d3a85680b833d95f10d",
         config: "e262c16d7f192f69d4edd6b4ef8a5915379e67495fcc402f1ab15eeb33da3d36",
         sample: "00a1add8452ff274eee63620c4632d760e239f4bda626bb8a92cb4f0c1aa4054",
-    },
-    Natural {
-        id: "arthur",
-        name: "Arthur",
-        detail: "Northern English man",
-        place: "en_GB/northern_english_male",
-        model: "57a219ae8e638873db7d18893304be5069c42868f392bb95c3ff17f0690d0689",
-        config: "69557ed3d974463453e9b0c09dd99a7ed0e52b8b87b64b357dbeeb2540a97d47",
-        sample: "b81a829cca988937a80c472bfaa5cfaf11c035eac3537a03481f54d0ab852c22",
     },
 ];
 
@@ -163,6 +154,7 @@ pub fn install(ui: &AppWindow, paths: &AppPaths) {
         tracing::warn!(%err, "could not add the C++ runtime");
     }
     remove_unreadable(&dir(paths));
+    remove_arthur(&dir(paths));
     STATE.with(|s| {
         *s.borrow_mut() = Some(Voices {
             weak: ui.as_weak(),
@@ -454,6 +446,14 @@ fn remove_unreadable(dir: &Path) {
                 break;
             }
         }
+    }
+}
+
+/// Up to 0.3.6 there was a voice called Arthur. It was made from another one
+/// whose recordings are for research only, so it isn't offered any more.
+fn remove_arthur(dir: &Path) {
+    for file in ["arthur.onnx", "arthur.onnx.json", "samples/arthur.mp3"] {
+        let _ = std::fs::remove_file(dir.join(file));
     }
 }
 

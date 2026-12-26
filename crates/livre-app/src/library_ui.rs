@@ -245,7 +245,7 @@ fn install_book_actions(ui: &AppWindow, state: &Shared) {
 }
 
 /// At most `most` characters, cut at the end with an ellipsis.
-fn shortened(text: &str, most: usize) -> String {
+pub fn shortened(text: &str, most: usize) -> String {
     if text.chars().count() <= most {
         return text.to_string();
     }
@@ -303,6 +303,7 @@ impl LibraryUi {
             progress: book.progress as f32,
             is_new: book.last_opened_at.is_none(),
             finished: book.finished,
+            ..Default::default()
         }
     }
 
@@ -316,7 +317,9 @@ fn refresh(ui: &AppWindow, state: &Shared) {
     let started = std::time::Instant::now();
     let mut s = state.borrow_mut();
     let result = (|| -> livre_core::library::Result<()> {
-        ui.set_library_count(s.lib.count()? as i32);
+        let count = s.lib.count()?;
+        ui.set_library_count(count as i32);
+        crate::free_books::library_changed(&s.lib, count);
         let reading = s.lib.continue_reading(12)?;
         // What is being read has its place above.
         let mut recent = s.lib.recently_added(40)?;
@@ -366,6 +369,7 @@ fn refresh(ui: &AppWindow, state: &Shared) {
         tracing::error!(%err, "could not refresh library");
     }
     refresh_library_grid(ui, &mut s);
+    crate::covers::find_missing(&ui.as_weak(), &s.lib, &s.paths);
     tracing::debug!(elapsed = ?started.elapsed(), "library refreshed");
 }
 
@@ -540,7 +544,7 @@ fn install_cover_art(ui: &AppWindow) {
 
 /// Book-cloth colours for generated covers, picked by content hash so a book
 /// always keeps its colour.
-fn tint_for(hash: &str) -> slint::Color {
+pub fn tint_for(hash: &str) -> slint::Color {
     const CLOTH: [(u8, u8, u8); 10] = [
         (0x24, 0x40, 0x6e), // navy
         (0x1d, 0x66, 0x50), // forest
