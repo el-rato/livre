@@ -14,8 +14,10 @@ use slint::{ComponentHandle, ModelRc, VecModel, Weak};
 
 use crate::{AppWindow, VoiceRow, VoiceState};
 
-/// A fixed state of the voices' repository, so the checksums stay true.
-const VOICES: &str = "https://huggingface.co/rhasspy/piper-voices/resolve/6992629d6fdfcf57cbf19cae34e747a532a390f6/en";
+/// A fixed state of the voices' repository, so the checksums stay true: v1.0.0,
+/// made for this `ENGINE`. Many voices were trained again later for Piper 1.5,
+/// and the engine quits when it reads their settings.
+const VOICES: &str = "https://huggingface.co/rhasspy/piper-voices/resolve/375a0fe641dea077c2a47b4e9a056d6da521eed3/en";
 /// The engine: a program of its own, made for this system.
 const ENGINE: Option<(&str, &str)> = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
     Some((
@@ -73,18 +75,18 @@ const NATURAL: [Natural; 4] = [
         name: "Cori",
         detail: "British woman",
         place: "en_GB/cori",
-        model: "2e0a55e140de672aa19b182602b407607bd2e6c35fc6020c0b1516053c02e995",
-        config: "7204f5ead17759278419129290e51ebb414f09f7ac6cd0e567532592956bbbac",
-        sample: "a6aaad8f95bedab7128b47ecf64c37090758c05f6c965bd3c58db40d8565d720",
+        model: "1899f98e5fb8310154f3c2973f4b8a929ba7245e722b3d3a85680b833d95f10d",
+        config: "e262c16d7f192f69d4edd6b4ef8a5915379e67495fcc402f1ab15eeb33da3d36",
+        sample: "00a1add8452ff274eee63620c4632d760e239f4bda626bb8a92cb4f0c1aa4054",
     },
     Natural {
         id: "arthur",
         name: "Arthur",
         detail: "Northern English man",
         place: "en_GB/northern_english_male",
-        model: "41199d55776c142c151e018cf77bea80ca5f01b7b834f81cd781df5b751bf2fb",
-        config: "0159d481609238e47e31114496d004b86d7b49d1f95a81adfb6e5ff758d99013",
-        sample: "778fab41f43037e86c9ec047777423a20073d3fe196b67efeb49d069d183b743",
+        model: "57a219ae8e638873db7d18893304be5069c42868f392bb95c3ff17f0690d0689",
+        config: "69557ed3d974463453e9b0c09dd99a7ed0e52b8b87b64b357dbeeb2540a97d47",
+        sample: "b81a829cca988937a80c472bfaa5cfaf11c035eac3537a03481f54d0ab852c22",
     },
 ];
 
@@ -160,6 +162,7 @@ pub fn install(ui: &AppWindow, paths: &AppPaths) {
     {
         tracing::warn!(%err, "could not add the C++ runtime");
     }
+    remove_unreadable(&dir(paths));
     STATE.with(|s| {
         *s.borrow_mut() = Some(Voices {
             weak: ui.as_weak(),
@@ -431,6 +434,29 @@ fn get_voice(n: &Natural, dir: &Path, progress: &dyn Fn(f32)) -> Result<(), Stri
     fetch(&n.url(".onnx"), &dir.join(n.file()), n.model, &mut more)
 }
 
+/// Livre 0.3.4 and 0.3.5 downloaded a Cori and an Arthur made for a newer
+/// engine. Remove them, so the right ones can be downloaded.
+fn remove_unreadable(dir: &Path) {
+    for n in &NATURAL {
+        let config = dir.join(n.file() + ".json");
+        // Only the settings for the newer engine have this.
+        if !std::fs::read_to_string(&config).is_ok_and(|c| c.contains("\"vowel_clusters\"")) {
+            continue;
+        }
+        tracing::info!(voice = n.id, "removing a voice this engine can't read");
+        let sample = dir.join("samples").join(format!("{}.mp3", n.id));
+        // The settings last: they are what tells.
+        for file in [sample, dir.join(n.file()), config] {
+            if let Err(err) = std::fs::remove_file(&file)
+                && err.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(%err, voice = n.id, "could not remove it");
+                break;
+            }
+        }
+    }
+}
+
 /// Put Microsoft's C++ runtime beside the engine, which can't start without
 /// it: not every Windows has it.
 #[cfg(livre_vcruntime)]
@@ -575,5 +601,21 @@ mod tests {
         assert!(
             matches!(voice("natural:kristin", &paths), Voice::Natural(v) if v.model == "kristin.onnx")
         );
+    }
+
+    #[test]
+    fn voices_for_a_newer_engine_are_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        for (id, config) in [
+            ("kristin", r#"{"espeak":{"voice":"en"}}"#),
+            ("cori", r#"{"vowel_clusters":[["a","\u026a"]]}"#),
+        ] {
+            std::fs::write(dir.join(format!("{id}.onnx")), "x").unwrap();
+            std::fs::write(dir.join(format!("{id}.onnx.json")), config).unwrap();
+        }
+        remove_unreadable(dir);
+        assert!(dir.join("kristin.onnx").is_file() && dir.join("kristin.onnx.json").is_file());
+        assert!(!dir.join("cori.onnx").exists() && !dir.join("cori.onnx.json").exists());
     }
 }
