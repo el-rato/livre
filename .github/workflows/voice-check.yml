@@ -1,0 +1,49 @@
+# Temporary: does the voice engine run on a Windows without the C++ runtime?
+name: Voice check
+on:
+  push:
+    branches: [voice-check]
+jobs:
+  voice:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the test
+        run: |
+          $out = cargo test -p livre-tts --locked --no-run --message-format=json | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.executable }
+          Copy-Item ($out | Select-Object -Last 1).executable test.exe -ErrorAction Stop
+      - name: Fetch the engine and a voice
+        run: |
+          $b = "https://huggingface.co/rhasspy/piper-voices/resolve/6992629d6fdfcf57cbf19cae34e747a532a390f6/en/en_US/kristin/medium/en_US-kristin-medium"
+          mkdir v | Out-Null
+          curl.exe -sSLf --retry 5 -o v/p.zip https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip
+          curl.exe -sSLf --retry 5 -o v/kristin.onnx "$b.onnx"
+          curl.exe -sSLf --retry 5 -o v/kristin.onnx.json "$b.onnx.json"
+          if ((Get-FileHash v/p.zip).Hash -ne "f3c58906402b24f3a96d92145f58acba6d86c9b5db896d207f78dc80811efcea") { throw "engine differs" }
+          Expand-Archive v/p.zip v
+      - name: Without the runtime it fails, with it beside the engine it speaks
+        run: |
+          $env:LIVRE_VOICES = "$PWD\v"; $env:LIVRE_VOICE = "kristin.onnx"
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $crt = Get-Item "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" | Sort-Object FullName | Select-Object -Last 1
+          "runtime from $crt"
+          $dlls = "msvcp140", "vcruntime140", "vcruntime140_1"
+          foreach ($d in $dlls) {
+            $f = "$env:WINDIR\System32\$d.dll"
+            takeown /f $f | Out-Null; icacls $f /grant "Administrators:F" | Out-Null
+            Rename-Item $f "$d.away" -ErrorAction Stop
+          }
+          $path = $env:PATH; $env:PATH = "$env:WINDIR\System32;$env:WINDIR"
+          "== without"; $a = cmd /c "test.exe makes_a_clip --nocapture 2>&1"; $before = $LASTEXITCODE; $a
+          foreach ($d in $dlls) { Copy-Item "$crt\$d.dll" v\piper -ErrorAction Stop }
+          "== with"; $b = cmd /c "test.exe makes_a_clip --nocapture 2>&1"; $after = $LASTEXITCODE; $b
+          $env:PATH = $path
+          foreach ($d in $dlls) { Rename-Item "$env:WINDIR\System32\$d.away" "$d.dll" }
+          "exit codes: without $before, with $after"
+          if ($before -eq 0) { throw "did not fail as expected without the runtime" }
+          if ($after -ne 0 -or -not ("$b" -match "1 passed")) { throw "still fails with the runtime" }
+          exit 0
