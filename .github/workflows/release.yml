@@ -46,6 +46,19 @@ jobs:
           tar -xzf "$dir/pdfium-$PDFIUM.tgz" -C "$dir"
           ls "$dir/bin/pdfium.dll" 2>/dev/null || ls "$dir/lib/libpdfium.so"
 
+      # Embedded too: the voice engine needs it, and not every Windows has it.
+      - name: Fetch the C++ runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $crt = Get-Item "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" | Sort-Object FullName | Select-Object -Last 1
+          New-Item -ItemType Directory -Force vendor/vcruntime | Out-Null
+          foreach ($dll in "msvcp140", "vcruntime140", "vcruntime140_1") {
+            Copy-Item "$crt\$dll.dll" vendor/vcruntime -ErrorAction Stop
+          }
+          Get-ChildItem vendor/vcruntime
+
       - name: Test
         run: cargo test --workspace --locked
 

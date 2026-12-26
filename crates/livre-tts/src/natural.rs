@@ -135,6 +135,17 @@ impl Engine {
         })
     }
 
+    /// The engine has quit: say how.
+    fn why_it_stopped(&mut self) -> String {
+        for _ in 0..20 {
+            if let Ok(Some(status)) = self.child.try_wait() {
+                return stopped(status.code());
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        stopped(None)
+    }
+
     fn make(&mut self, text: &str) -> Result<Clip, String> {
         static RUN: AtomicU64 = AtomicU64::new(0);
         self.next += 1;
@@ -150,11 +161,11 @@ impl Engine {
         self.input
             .write_all(line.as_bytes())
             .and_then(|()| self.input.flush())
-            .map_err(|_| "the voice stopped working".to_string())?;
+            .map_err(|_| self.why_it_stopped())?;
         match self.done.recv_timeout(Duration::from_secs(60)) {
             Ok(_) => {}
             Err(RecvTimeoutError::Timeout) => return Err("the voice took too long".into()),
-            Err(RecvTimeoutError::Disconnected) => return Err("the voice stopped working".into()),
+            Err(RecvTimeoutError::Disconnected) => return Err(self.why_it_stopped()),
         }
         let file = self.voice.dir.join(name);
         let seconds = wav_seconds(&file).ok_or("the voice made no sound")?;
@@ -169,6 +180,19 @@ impl Drop for Engine {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+fn stopped(code: Option<i32>) -> String {
+    // Windows: a library it needs isn't there.
+    const DLL_NOT_FOUND: u32 = 0xc000_0135;
+    match code.map(i32::cast_unsigned) {
+        Some(DLL_NOT_FOUND) => {
+            "the voice needs Microsoft's Visual C++ runtime, which this computer doesn't have"
+                .into()
+        }
+        Some(code) => format!("the voice stopped working (error {code:x})"),
+        None => "the voice stopped working".into(),
     }
 }
 
@@ -455,10 +479,19 @@ pub(crate) fn run(rx: &Receiver<Req>, events: &dyn Fn(u64, Event)) {
                     events(now.id, Event::Word(clip.words[i.unwrap_or(0)].1.clone()));
                 }
             }
-            if p.ended() {
-                let id = now.id;
-                playing = None;
-                events(id, Event::Finished);
+            match p.ended() {
+                Ok(false) => {}
+                Ok(true) => {
+                    let id = now.id;
+                    playing = None;
+                    events(id, Event::Finished);
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "could not play sound");
+                    let id = now.id;
+                    playing = None;
+                    events(id, Event::Failed(err));
+                }
             }
         }
     }
@@ -525,6 +558,31 @@ mod tests {
             json_escaped("a \"b\"\\\nc\u{e9}"),
             "a \\\"b\\\"\\\\ c\u{e9}"
         );
+    }
+
+    #[test]
+    fn says_why_the_engine_stopped() {
+        assert!(stopped(Some(0xc000_0135_u32.cast_signed())).contains("Visual C++"));
+        assert_eq!(stopped(Some(1)), "the voice stopped working (error 1)");
+        assert_eq!(stopped(None), "the voice stopped working");
+    }
+
+    /// The real engine makes a sound file (silent). Same variables as below.
+    #[test]
+    fn makes_a_clip_with_a_real_voice() {
+        let (Ok(dir), Ok(model)) = (std::env::var("LIVRE_VOICES"), std::env::var("LIVRE_VOICE"))
+        else {
+            return;
+        };
+        let voice = NaturalVoice {
+            dir: dir.into(),
+            model,
+        };
+        let mut engine = Engine::start(&voice, 1.0).unwrap();
+        for text in ["The lamp turned once.", "\u{201c}Oh,\u{201d} caf\u{e9}."] {
+            let clip = engine.make(text).unwrap();
+            assert!(wav_seconds(&clip.file).unwrap() > 0.3);
+        }
     }
 
     /// Speaks with a real voice (makes sound):
