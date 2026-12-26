@@ -1,37 +1,47 @@
-import { Theme, ThemeMode, Icons } from "theme.slint";
-import { Icon, KeyNav, RailTip, SidebarHeading, SidebarItem } from "components.slint";
+import { Motion, Theme, ThemeMode, Icons } from "theme.slint";
+import { Icon, KeyNav, TopTab } from "components.slint";
 import { BookCover, BookItem, BookMenu, CoverArt, CoverZoom } from "books.slint";
 import { VoiceRow, VoiceState } from "voices.slint";
 import { BookMenuLayer } from "book_menu.slint";
-import { HighlightRow, HighlightsPage, HomePage, LibraryPage, PdfPage, RemovedBook, SettingsPage } from "pages.slint";
+import { HighlightRow, HighlightsPage, HomePage, LibraryPage, RemovedBook, SettingsPage } from "pages.slint";
 import { AiState, AiAnswer, AiGloss } from "ai.slint";
 import { SystemState, UpdateStep } from "system.slint";
 import { GoalCelebration, StatBar, StatsPage, StatsState } from "stats.slint";
 import { ReaderView, ReaderState, TocItem, ReaderSwatch, ReaderColors, ThumbItem, ScrollPage, PageRect, NoteItem, DefineRow, DefineWord, SearchRow } from "reader.slint";
 
-import { FreePage, FreeState } from "free.slint";
+import { FreePage, FreeShelf, FreeState } from "free.slint";
 import { CoverChoice, CoverSheet, CoverState } from "covers.slint";
 import { QuoteStudio, QuoteState, QuoteSwatch } from "quote.slint";
 
-export { CoverZoom, FreeState, CoverChoice, CoverState, VoiceRow, VoiceState, BookMenu, RemovedBook, QuoteState, QuoteSwatch, SystemState, UpdateStep, HighlightRow, AiState, AiAnswer, AiGloss, StatBar, StatsState, Theme, ThemeMode, BookItem, CoverArt, ReaderState, TocItem, ReaderSwatch, ReaderColors, ThumbItem, ScrollPage, PageRect, NoteItem, DefineRow, SearchRow }
+export { CoverZoom, FreeShelf, FreeState, CoverChoice, CoverState, VoiceRow, VoiceState, BookMenu, RemovedBook, QuoteState, QuoteSwatch, SystemState, UpdateStep, HighlightRow, AiState, AiAnswer, AiGloss, StatBar, StatsState, Theme, ThemeMode, BookItem, CoverArt, ReaderState, TocItem, ReaderSwatch, ReaderColors, ThumbItem, ScrollPage, PageRect, NoteItem, DefineRow, SearchRow }
 
-// Pages: 0 Home · 1 Library · 2 PDFs · 3 Highlights · 4 Settings · 5 Stats · 6 Free Books
+// Pages: 0 Home · 1 Library · 3 Highlights · 4 Settings · 5 Stats · 6 Free Books
 component PageHost inherits Rectangle {
     in property <bool> active;
-    opacity: active ? 1 : 0;
-    visible: self.opacity > 0;
-    animate opacity { duration: Theme.normal; easing: ease-out; }
+    // The new page rises into place; the old one is simply gone.
+    property <length> below: 22px;
+    y: below;
+    opacity: 0;
+    visible: active;
+    states [
+        here when root.active: {
+            below: 0px;
+            opacity: 1;
+            in {
+                animate below { duration: 420ms; easing: Motion.settle; }
+                animate opacity { duration: 220ms; easing: ease-out; }
+            }
+        }
+    ]
     @children
 }
 
 export component AppWindow inherits Window {
     icon: @image-url("../assets/livre.png");
-    in property <string> greeting: "Welcome";
     in-out property <int> page: 0;
 
     // Library data, filled from Rust.
     in property <[BookItem]> library-books;
-    in property <[BookItem]> pdf-books;
     in property <[BookItem]> reading-books;
     in property <string> hero-note;
     in property <[BookItem]> more-books; // reading-books without the first
@@ -168,8 +178,6 @@ export component AppWindow inherits Window {
             home.focus-books();
         } else if (root.page == 1) {
             library.focus-books();
-        } else if (root.page == 2) {
-            pdfs.focus-books();
         } else if (root.page == 5) {
             stats.focus-books();
         } else if (root.page == 6) {
@@ -177,22 +185,20 @@ export component AppWindow inherits Window {
         }
     }
 
-    // By place in the sidebar: Stats sits above Settings.
-    function focus-sidebar(item: int) {
+    // By place in the bar at the top.
+    function focus-tab(item: int) {
         if (item == 0) {
-            side0.grab-focus();
+            tab0.grab-focus();
         } else if (item == 1) {
-            side1.grab-focus();
+            tab1.grab-focus();
         } else if (item == 2) {
-            side2.grab-focus();
+            tab2.grab-focus();
         } else if (item == 3) {
-            side6.grab-focus();
+            tab3.grab-focus();
         } else if (item == 4) {
-            side3.grab-focus();
+            tab4.grab-focus();
         } else if (item == 5) {
-            side5.grab-focus();
-        } else if (item == 6) {
-            side4.grab-focus();
+            tab5.grab-focus();
         }
     }
 
@@ -221,7 +227,6 @@ export component AppWindow inherits Window {
 
     property <bool> compact: Theme.compact;
     changed compact => {
-        RailTip.shown = false;
         // A focused control may be on its way out.
         if (!root.reader-open) {
             shell.focus();
@@ -269,11 +274,10 @@ export component AppWindow inherits Window {
                 }
                 if (event.text == "1") { root.go(0, false); return accept; }
                 if (event.text == "2") { root.go(1, false); return accept; }
-                if (event.text == "3") { root.go(2, false); return accept; }
-                if (event.text == "4") { root.go(6, false); return accept; }
-                if (event.text == "5") { root.go(3, false); return accept; }
-                if (event.text == "6") { root.go(5, false); return accept; }
-                if (event.text == "7" || event.text == ",") { root.go(4, false); return accept; }
+                if (event.text == "3") { root.go(6, false); return accept; }
+                if (event.text == "4") { root.go(3, false); return accept; }
+                if (event.text == "5") { root.go(5, false); return accept; }
+                if (event.text == "6" || event.text == ",") { root.go(4, false); return accept; }
             }
             if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) {
                 return reject;
@@ -318,100 +322,80 @@ export component AppWindow inherits Window {
             reject
         }
 
-        HorizontalLayout {
-            // Sidebar
-            Rectangle {
-                width: Theme.compact ? 64px : 224px;
-                background: Theme.surface;
-                animate background { duration: Theme.normal; }
+        // The book being read colours the room: strong at the top of Home,
+        // a trace of it elsewhere.
+        if root.reading-books.length > 0 && !Theme.contrast: Rectangle {
+            property <color> tint: root.reading-books[0].tint;
+            y: root.page == 0 ? -home.scrolled : 0px;
+            height: root.page == 0 ? max(620px, root.height * 0.95) : 260px;
+            opacity: root.page == 0 ? 1 : 0.4;
+            animate opacity { duration: 420ms; easing: ease-out; }
+            background: Theme.dark
+                ? @linear-gradient(180deg, self.tint.mix(#17171a, 0.72) 0%, self.tint.mix(#141416, 0.42) 48%, Theme.background 100%)
+                : @linear-gradient(180deg, self.tint.mix(Theme.background, 0.36) 0%, self.tint.mix(Theme.background, 0.18) 48%, Theme.background 100%);
+        }
 
-                VerticalLayout {
-                    padding: 14px;
-                    padding-top: 20px;
-                    spacing: 2px;
-
-                    Text {
-                        text: Theme.compact ? "L" : " Livre";
-                        horizontal-alignment: Theme.compact ? center : left;
-                        font-family: Theme.serif;
-                        font-size: 24px;
-                        font-weight: 700;
-                        letter-spacing: -0.5px;
-                        color: Theme.text;
-                        height: 48px;
-                        vertical-alignment: top;
-                    }
-                    side0 := SidebarItem {
-                        icon: Icons.home;
-                        label: "Home";
-                        selected: root.page == 0;
-                        clicked => { root.go(0, self.focused); }
-                        step(d) => { root.focus-sidebar(0 + d); }
-                    }
-                    SidebarHeading { text: "Library"; }
-                    side1 := SidebarItem {
-                        icon: Icons.library;
-                        label: "All Books";
-                        count: root.library-count;
-                        selected: root.page == 1;
-                        clicked => { root.go(1, self.focused); }
-                        step(d) => { root.focus-sidebar(1 + d); }
-                    }
-                    side2 := SidebarItem {
-                        icon: Icons.document;
-                        label: "PDFs";
-                        count: root.pdf-books.length;
-                        selected: root.page == 2;
-                        clicked => { root.go(2, self.focused); }
-                        step(d) => { root.focus-sidebar(2 + d); }
-                    }
-                    side6 := SidebarItem {
-                        icon: Icons.free;
-                        label: "Free Books";
-                        selected: root.page == 6;
-                        clicked => { root.go(6, self.focused); }
-                        step(d) => { root.focus-sidebar(3 + d); }
-                    }
-                    SidebarHeading { text: "Your Reading"; }
-                    side3 := SidebarItem {
-                        icon: Icons.highlight;
-                        label: "Highlights";
-                        selected: root.page == 3;
-                        clicked => { root.go(3, self.focused); }
-                        step(d) => { root.focus-sidebar(4 + d); }
-                    }
-                    side5 := SidebarItem {
-                        icon: Icons.stats;
-                        label: "Stats";
-                        selected: root.page == 5;
-                        clicked => { root.go(5, self.focused); }
-                        step(d) => { root.focus-sidebar(5 + d); }
-                    }
-                    Rectangle { vertical-stretch: 1; }
-                    side4 := SidebarItem {
-                        icon: Icons.settings;
-                        label: "Settings";
-                        selected: root.page == 4;
-                        clicked => { root.go(4, self.focused); }
-                        step(d) => { root.focus-sidebar(6 + d); }
-                    }
+        VerticalLayout {
+            bar := HorizontalLayout {
+                height: 60px;
+                padding-left: Theme.page-padding - (Theme.compact ? 7px : 13px);
+                padding-right: self.padding-left;
+                padding-top: 12px;
+                padding-bottom: 12px;
+                tab0 := TopTab {
+                    label: "Home";
+                    selected: root.page == 0;
+                    clicked => { root.go(0, self.focused); }
+                    step(d) => { root.focus-tab(0 + d); }
+                    enter => { root.focus-books(); }
                 }
-            }
-
-            Rectangle {
-                width: 1px;
-                background: Theme.separator;
+                tab1 := TopTab {
+                    label: "Library";
+                    selected: root.page == 1;
+                    clicked => { root.go(1, self.focused); }
+                    step(d) => { root.focus-tab(1 + d); }
+                    enter => { root.focus-books(); }
+                }
+                tab2 := TopTab {
+                    label: "Free Books";
+                    selected: root.page == 6;
+                    clicked => { root.go(6, self.focused); }
+                    step(d) => { root.focus-tab(2 + d); }
+                    enter => { root.focus-books(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                tab3 := TopTab {
+                    label: "Highlights";
+                    selected: root.page == 3;
+                    clicked => { root.go(3, self.focused); }
+                    step(d) => { root.focus-tab(3 + d); }
+                    enter => { root.focus-books(); }
+                }
+                tab4 := TopTab {
+                    label: "Stats";
+                    selected: root.page == 5;
+                    clicked => { root.go(5, self.focused); }
+                    step(d) => { root.focus-tab(4 + d); }
+                    enter => { root.focus-books(); }
+                }
+                tab5 := TopTab {
+                    label: "Settings";
+                    selected: root.page == 4;
+                    clicked => { root.go(4, self.focused); }
+                    step(d) => { root.focus-tab(5 + d); }
+                    enter => { root.focus-books(); }
+                }
             }
 
             // Content
             Rectangle {
-                horizontal-stretch: 1;
+                vertical-stretch: 1;
+                clip: true;
 
                 PageHost {
                     active: root.page == 0;
                     home := HomePage {
                         active: root.page == 0;
-                        greeting: root.greeting;
                         reading-books: root.reading-books;
                         more-books: root.more-books;
                         recent-books: root.recent-books;
@@ -420,7 +404,7 @@ export component AppWindow inherits Window {
                         add-books => { root.add-books(); }
                         add-folder => { root.add-folder(); }
                         browse-library => { root.go(1, false); }
-                        show-stats => { root.go(5, false); }
+                        leave-up => { tab0.grab-focus(); }
                         show-free => { root.go(6, false); }
                         open(id) => { root.open(id); }
                     }
@@ -437,15 +421,6 @@ export component AppWindow inherits Window {
                         add-books => { root.add-books(); }
                         open(id) => { root.open(id); }
                         query-changed => { root.query-changed(); }
-                    }
-                }
-                PageHost {
-                    active: root.page == 2;
-                    pdfs := PdfPage {
-                        active: root.page == 2;
-                        books: root.pdf-books;
-                        add-books => { root.add-books(); }
-                        open(id) => { root.open(id); }
                     }
                 }
                 PageHost {
@@ -487,27 +462,6 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-        }
-    }
-
-    // The icon rail's labels.
-    Rectangle {
-        x: 60px + (RailTip.shown ? 4px : 0px);
-        y: RailTip.y - self.height / 2;
-        width: rail-tip.preferred-width + 20px;
-        height: 28px;
-        border-radius: 7px;
-        background: Theme.dark ? #48484a : #2c2c2e;
-        drop-shadow-blur: 10px;
-        drop-shadow-offset-y: 2px;
-        drop-shadow-color: #00000040;
-        opacity: RailTip.shown && Theme.compact && !root.reader-open ? 1 : 0;
-        visible: self.opacity > 0;
-        animate opacity, x { duration: 140ms; easing: ease-out; }
-        rail-tip := Text {
-            text: RailTip.text;
-            font-size: 12px;
-            color: #ffffff;
         }
     }
 

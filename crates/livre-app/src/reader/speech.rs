@@ -74,7 +74,7 @@ impl Worker {
     /// about `most` bytes, never past a paragraph's end.
     fn chunk_from(&mut self, section: usize, from: usize, most: usize) -> Option<Range<usize>> {
         let chapter = self.source.text_chapter(section)?;
-        let text = &chapter.text;
+        let text = chapter.text();
         let skip_space = |mut i: usize| {
             while i < text.len() && text[i..].starts_with(char::is_whitespace) {
                 i += text[i..].chars().next().map_or(1, char::len_utf8);
@@ -118,7 +118,7 @@ impl Worker {
         loop {
             if let Some(chunk) = self.chunk_from(section, from, most) {
                 let text =
-                    self.source.text_chapter(section)?.text[chunk.clone()].replace('\n', " ");
+                    self.source.text_chapter(section)?.text()[chunk.clone()].replace('\n', " ");
                 return Some((section, chunk, text));
             }
             self.source.text_chapter(section + 1)?;

@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ai;
+mod code_books;
 mod covers;
 mod crash;
 mod file_types;
@@ -13,6 +14,7 @@ mod quote;
 mod reader;
 mod stats;
 mod system;
+mod textbooks;
 mod update;
 mod voices;
 
@@ -22,7 +24,6 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use anyhow::Context;
-use chrono::Timelike;
 use livre_core::{AppPaths, Settings, ThemeMode as CoreTheme};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use slint::{ComponentHandle, Timer, TimerMode};
@@ -47,7 +48,6 @@ fn main() -> anyhow::Result<()> {
     select_linux_backend().context("starting the windowing backend")?;
     let ui = AppWindow::new().context("creating main window")?;
     ui.global::<Theme>().set_mode(to_ui_theme(settings.theme));
-    ui.set_greeting(greeting(chrono::Local::now().hour()).into());
     // Debug builds: `LIVRE_PAGE=4` opens on a sidebar page (screenshots in
     // UI checks; synthetic clicks don't reach Slint).
     #[cfg(debug_assertions)]
@@ -266,14 +266,6 @@ fn install_drag_and_drop(ui: &AppWindow, paths: &AppPaths) {
     });
 }
 
-fn greeting(hour: u32) -> &'static str {
-    match hour {
-        5..=11 => "Good morning",
-        12..=17 => "Good afternoon",
-        _ => "Good evening",
-    }
-}
-
 fn to_ui_theme(mode: CoreTheme) -> ThemeMode {
     match mode {
         CoreTheme::Auto => ThemeMode::Auto,
@@ -297,14 +289,6 @@ fn from_ui_theme(mode: ThemeMode) -> CoreTheme {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn greeting_by_hour() {
-        assert_eq!(greeting(8), "Good morning");
-        assert_eq!(greeting(14), "Good afternoon");
-        assert_eq!(greeting(22), "Good evening");
-        assert_eq!(greeting(2), "Good evening");
-    }
 
     #[test]
     fn theme_mapping_round_trips() {

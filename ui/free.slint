@@ -1,14 +1,19 @@
-// Free books from Project Gutenberg (free_books.rs).
+// Free books from Project Gutenberg, OpenStax and GitHub (free_books.rs).
 import { Theme, Icons } from "theme.slint";
-import { EmptyState, KeyNav, PageHeader, PrimaryButton, SearchField, Segmented } from "components.slint";
+import { EmptyState, KeyNav, PrimaryButton, SearchField, Segmented } from "components.slint";
 import { BookGrid, BookItem } from "books.slint";
 
+// A few free books that go together, on Home.
+export struct FreeShelf {
+    title: string,
+    books: [BookItem],
+}
+
 export global FreeState {
-    // On the page, and on Home while the library is small.
-    in property <[BookItem]> books;
-    in property <[BookItem]> home;
+    in property <[BookItem]> books; // on the page
+    in property <[FreeShelf]> shelves; // on Home
     in-out property <string> search;
-    in-out property <int> subject; // 0 all
+    in-out property <int> subject; // 0 all, 6 textbooks
     // The list of all books: here, on its way (0..1), or not to be had.
     in property <bool> ready;
     in property <bool> failed;
@@ -47,26 +52,21 @@ export component FreePage inherits Rectangle {
     property <bool> asked: FreeState.search != "" || FreeState.subject != 0;
     property <bool> wide: root.width >= 860px;
     property <string> placeholder: FreeState.total != "" ? "Search " + FreeState.total + " free books" : "Search free books";
-    property <[string]> subjects: ["All", "Mystery", "Adventure", "Sci-Fi", "Romance", "Ideas"];
+    property <[string]> subjects: ["All", "Mystery", "Adventure", "Sci-Fi", "Romance", "Ideas", "Textbooks"];
 
     VerticalLayout {
         padding: Theme.page-padding;
+        padding-top: 14px;
         // The grid keeps the rest for its scroll bar.
         padding-right: Theme.page-padding - 14px;
         padding-bottom: 0px;
         spacing: 18px;
 
-        PageHeader {
-            padding-right: 14px;
-            title: "Free Books";
-            subtitle: !root.wide ? "Project Gutenberg. Public domain in the US." : "From Project Gutenberg. Public domain in the US; elsewhere, check your country's rules.";
-        }
-
         if root.wide: HorizontalLayout {
             padding-right: 14px;
             spacing: 12px;
             SearchField {
-                width: min(320px, root.width - 2 * Theme.page-padding - 480px);
+                width: min(320px, root.width - 2 * Theme.page-padding - 590px);
                 placeholder: root.placeholder;
                 text <=> FreeState.search;
                 edited => { FreeState.query(); }
@@ -76,7 +76,7 @@ export component FreePage inherits Rectangle {
             Rectangle { horizontal-stretch: 1; }
             Segmented {
                 name: "Subject";
-                slot: 76px;
+                slot: 80px;
                 options: root.subjects;
                 selected <=> FreeState.subject;
                 changed => { FreeState.query(); }
@@ -96,12 +96,21 @@ export component FreePage inherits Rectangle {
                 alignment: start;
                 Segmented {
                     name: "Subject";
-                    slot: min(76px, (root.width - 2 * Theme.page-padding - 4px) / 6);
+                    slot: min(80px, (root.width - 2 * Theme.page-padding - 4px) / 7);
                     options: root.subjects;
                     selected <=> FreeState.subject;
                     changed => { FreeState.query(); }
                 }
             }
+        }
+
+        Text {
+            text: FreeState.subject == 6
+                ? "From OpenStax (openstax.org). Free to read and share under Creative Commons, mostly for non-commercial use."
+                : "From Project Gutenberg, public domain in the US (elsewhere, check your country's rules), OpenStax, and authors on GitHub.";
+            font-size: 12px;
+            color: Theme.text-secondary;
+            wrap: word-wrap;
         }
 
         // Asked before the list is here.
@@ -138,7 +147,7 @@ export component FreePage inherits Rectangle {
             vertical-stretch: 1;
             icon: Icons.search;
             title: "No matches";
-            message: "Only books old enough to be free are here.\nTry a title or an author.";
+            message: "Classics old enough to be free are here, and textbooks.\nTry a title or an author.";
         }
 
         if FreeState.books.length > 0: BookGrid {

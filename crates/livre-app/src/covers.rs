@@ -505,6 +505,17 @@ pub fn save_small(agent: &ureq::Agent, url: &str, to: &Path) -> bool {
     std::fs::write(&part, bytes).is_ok() && std::fs::rename(&part, to).is_ok()
 }
 
+/// Fetch a textbook's cover and keep it as a picture.
+pub fn save_textbook(agent: &ureq::Agent, url: &str, to: &Path) -> bool {
+    let drawn = match picture(agent, url) {
+        Ok(Some(svg)) => crate::textbooks::draw_cover(&svg).unwrap_or_default(),
+        Ok(None) => Vec::new(),
+        Err(Unreachable) => return false,
+    };
+    let part = to.with_extension("part");
+    std::fs::write(&part, drawn).is_ok() && std::fs::rename(&part, to).is_ok()
+}
+
 /// Project Gutenberg draws a cover for books that have none: the title on
 /// white, above shapes in two loud colours. Ours look better.
 pub fn is_stand_in(picture: &[u8]) -> bool {

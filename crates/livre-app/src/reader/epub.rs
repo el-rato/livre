@@ -7,6 +7,7 @@ use livre_epub::{EpubBook, resolve_path};
 use livre_layout::{Chapter, LayoutEngine, ReadingStyle, Resources, Viewport};
 use livre_render::{Mark, PageRenderer, RenderedPage, Theme};
 
+use super::text::PagedText;
 use super::{Labels, PageBuf, PageSource, Place, Pos};
 
 struct EpubResources<'a>(&'a EpubBook);
@@ -309,12 +310,13 @@ impl PageSource for EpubSource {
         (self.viewport.width, self.viewport.height)
     }
 
-    fn text_chapter(&mut self, section: usize) -> Option<&Chapter> {
-        (section < self.chapters.len()).then(|| self.chapter(section))
+    fn text_chapter(&mut self, section: usize) -> Option<&dyn PagedText> {
+        (section < self.chapters.len()).then(|| self.chapter(section) as &dyn PagedText)
     }
 
-    fn chapter_ready(&self, section: usize) -> Option<&Chapter> {
+    fn chapter_ready(&self, section: usize) -> Option<&dyn PagedText> {
         self.chapter_if_laid_out(section)
+            .map(|c| c as &dyn PagedText)
     }
 
     fn text_locator(&self, section: usize, offset: usize) -> Option<Locator> {

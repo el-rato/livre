@@ -210,9 +210,9 @@ impl Worker {
                 break;
             };
             let end = if s == section {
-                ch.pages.get(page).map_or(0, |p| p.start)
+                ch.page_range(page).start
             } else {
-                ch.text.len()
+                ch.text().len()
             };
             let text = ch.slice(0..end).trim();
             if !text.is_empty() {

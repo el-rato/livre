@@ -10,6 +10,7 @@ pub mod locator;
 pub mod paths;
 pub mod settings;
 pub mod stats;
+pub mod textbooks;
 pub mod watch;
 
 pub use ai::{AiUsage, CachedAnswer};
@@ -26,4 +27,5 @@ pub use settings::{
     StatsPrefs, ThemeMode,
 };
 pub use stats::{Session, Streak, Totals};
+pub use textbooks::{FIRST_TEXTBOOK, Textbook};
 pub use watch::FolderWatcher;

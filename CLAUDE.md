@@ -139,7 +139,7 @@
     into the next; full-page pictures on text-less pages (covers) are kept. Re-importing a book whose library
     copy vanished restores it (position kept); a missing file says so instead of "os error 2".
   - Not verified on screen (Slint ignores background input): Pages panel, scrolling itself, zoom in scroll mode.
-  - Left for later: search inside the page view, OCR for scans.
+  - Left for later: OCR for scans.
 - Test PDF: `python tools/make_pdf.py <out.pdf>` (9 pages, outline, figures; stdlib only).
 - M4 (in progress, uncommitted on `m3/pdf-reader`):
   - `livre-layout::select`: `Chapter::offset_at` (point → text offset), `range_rects` (full lines reach the last
@@ -153,7 +153,7 @@
     double-click selects a word, middle click toggles controls after 260 ms (double-click wait). Popover:
     6 colours (last = underline) · Note · Copy (arboard) · Delete. Note editor card. Bookmarks: ribbon,
     top-bar button, Ctrl+D. Contents panel tabs: Contents | Highlights (colour filter, Copy all, Export… .md)
-    | Bookmarks. Highlights only in text views (not the PDF page view).
+    | Bookmarks.
   - Worker keeps the exact locator asked for (`exact`) across relayouts: books no longer reopen a page early.
   - Verified on screen: highlight colours, underline, note dot, ribbon. Not yet: drag-select, popover, note
     editor, panels (need full-screen input). Left: global Highlights view in the library.
@@ -163,7 +163,7 @@
   auto page turns, mini player: ±sentence, speed, sleep timer; Ctrl+Shift+U, Space pauses). Verified on screen:
   drag-select, popover, Define card, search jump (F3), read aloud + pause. Mouse clicks via screen control stopped
   arriving mid-test (keys still worked): result-row click and player buttons not click-verified.
-  Left: library FTS5 search, global Highlights view, highlights in PDF page view.
+  Left: library FTS5 search.
 - v0.1.0 released from `m3/pdf-reader` (2026-12-20) via `release.yml` tag build.
 - [x] Cross-platform (2026-12-20, merged to main as PR #1): Linux support (winit-only Slint, fluent style, bundled
       Inter/Literata + Lucide SVG icons, app id + .desktop, XDG data dir, CI + release matrix windows/ubuntu-22.04).
@@ -195,7 +195,7 @@
   `hyprctl output remove NAME` after. Debug builds: `LIVRE_PAGE=<n>` opens on sidebar page n (4 = Settings).
 - Keyboard navigation in the library window (2026-12-23, uncommitted on `m7/ai`): `KeyNav` global + `FocusRing` (Tab stop + ring;
   put one in every new control) + `PageScroll` in `components.slint`. `shell` FocusScope in `app.slint` holds focus otherwise and has
-  the shortcuts: Ctrl+1–7 pages (sidebar order), Ctrl+, settings, Ctrl+F search, Ctrl+O add; arrows enter the books. BookGrid/BookRow = one Tab
+  the shortcuts: Ctrl+1–6 pages (order of the top bar), Ctrl+, settings, Ctrl+F search, Ctrl+O add; arrows enter the books. BookGrid/BookRow = one Tab
   stop, `current` follows the book id. Slint gotchas: a focused item that is hidden/destroyed/scrolled away kills all key input
   (call `KeyNav.reset()` first), and Tab skips off-screen items. Reader panels (Contents, Aa) aren't keyboard-navigable yet.
 - UI polish (2026-12-23, uncommitted on `m7/ai`): Home `HeroCard` (first of `reading-books`, washed with the cover's average colour;
@@ -207,7 +207,7 @@
   turns after ≥3 s count as read), `time_left`, `show` fills `StatsState`. `reader/reading.rs` saves every 15 s, checks the goal,
   marks a book finished when its last page is *read* to (not scrubbed). `PageSource::labels().place` = page/total/chapter_left.
   Also saved on quit (`reader::save_on_exit`); `stats::install` returns the midnight timer. `StatsState.celebrate(title, detail)`
-  = the card for goal met / book finished. UI `ui/stats.slint`: GoalChip (Home), StatsPage (page 5, Ctrl+6), GoalCelebration overlay.
+  = the card for goal met / book finished. UI `ui/stats.slint`: GoalChip (Home), StatsPage (page 5, Ctrl+5), GoalCelebration overlay.
   `db::open` is serialised in-process (fixed "database is locked" on first start). Slint: `Path` insets its viewbox by half the
   stroke; an `animate` duration conditional on the property that triggers it reads as 0.
 - Gemini + polish round 2 (2026-12-23, uncommitted on `m7/ai`): `livre_ai::Provider` (models, key names, `client()`), `gemini.rs` (SSE),
@@ -264,12 +264,28 @@
 - Voices are pinned to piper-voices **v1.0.0**: many on `main` were retrained for Piper 1.5 and the engine quits on their settings (Windows: error c0000409).
   Before changing a voice or the engine, run every voice through the engine, on Windows too.
 - Voices: also check what a voice was *made from*: Arthur (0.3.4–0.3.6) was built on "lessac" (research only) and is gone.
-- Free Books (user, 2026-12-26; page 6, Ctrl+4): Project Gutenberg only. `free_books.rs`: `PICKS` = hand-picked shelf (Home shows it while the library
-  has < 8 books), their CSV list → `<data>/free-books/list.db` (`livre_core::catalogue`, FTS5, refreshed monthly, only once the page is visited), EPUBs and
+- Free Books (user, 2026-12-26; page 6, Ctrl+3): Project Gutenberg, and OpenStax since 2026-12-27. `free_books.rs`: `PICKS` = hand-picked shelf (`SHELVES`: how Home
+  groups it, always shown), their CSV list → `<data>/free-books/list.db` (`livre_core::catalogue`, FTS5, refreshed monthly, only once the page is visited), EPUBs and
   small covers straight from gutenberg.org. Their drawn neon covers are recognised (`covers::is_stand_in`) and dropped for ours. `BookItem.free`/`note`.
+- Textbooks (user, 2026-12-27): OpenStax (84 PDFs, CC licences, mostly non-commercial). `livre_core::textbooks` parses/searches their list, app `textbooks.rs` fetches
+  it monthly (+ a HEAD per book for sizes) → `<data>/free-books/textbooks.json` and draws the SVG covers (resvg, Slint's version). Ids = `FIRST_TEXTBOOK` + theirs,
+  in the same `books.gutenberg` column. They open as original pages (`books.as_pages`, migration v9: a book's own view, over `pdf_original`): as text they lost
+  tables/boxes and took ~30 s to open. A second click on a download stops it. Standard Ebooks (catalogue for patrons only), DOAB (403), Open Textbook Library (links only): no.
+- GitHub books (user, 2026-12-27): `code_books.rs` = six chosen by hand (licence and a finished file checked, each opened in Livre), shelf "Code and Computers";
+  newest release each time, a known one if its name changed. Three small covers in `assets/covers/`. Not all of GitHub: many copied books. MathML isn't drawn: use the PDF.
 - Covers (user, 2026-12-26): `covers.rs` asks Open Library for books without one (title *and* author must match, one a second, asked once per book:
   `cover_asked`); a cover from the file is never replaced on its own. "Change Cover" in `BookMenu` → `CoverSheet`. Settings → Covers.
 - Clicking through the app unseen: rootful Xwayland :9 on a headless output, XTest from Python, `ffmpeg -f x11grab -i :9` for pictures.
+- New look (user, 2026-12-26, branch `new-look`): "a mix of Apple Books, Kindle and Spotify"; the old one felt "dashboardesque", "everything is there but not
+  there". No sidebar, cards, greeting or goal widget: `TopTab`s, the current book's colour behind the window (app.slint), `HeroBook`, big covers, Inter for
+  headings. Movement: `Motion.lift` (overshoots), press sinks, pages rise. Judged bad: Home, Library, motion; the reading page was not named. Rejected
+  sketches: spines on a shelf, giant type, cover strips ("hard to navigate"), one centred cover. Show the real app at 1366×768 (their screen), not mock-ups.
+- PDF pages have text too (2026-12-27): `livre_pdf::words` (glyphs → lines with places), app `reader/text.rs`: `PagedText` = what selecting, highlights and
+  search use, by laid-out `Chapter`s and `PrintedText` (1–2 printed pages; a section = its first page). `pdf:<page>:<y>` = share of the page's text in *both*
+  views; `find_loose` finds a highlight again across them. Size: `ReaderPrefs::auto_zoom` → `pdf::AUTO` shows print under 12 px larger (whole screens, no
+  spread); ±, "Two pages" turn that off, Ctrl+0 on. Scrolling shows highlights/matches and follows jumps (`scroll_to`), but can't select. No read aloud there.
+- Reader, top right (user, 2026-12-27): one "…" button; search, text, bookmark, read aloud, recap, full screen are `ToolRow`s in its menu (panel 5). Don't put
+  buttons beside it.
 - **No Frankenstein** (user, 2026-12-26): few choices, one place for each thing, no catalogues; tidy what exists before adding features.
 - Main-thread stack: `raise_stack_limit` (Linux, 64 MB) + `/STACK` in build.rs (Windows): `AppWindow::init` needs >8 MB in debug builds.
 - The Linux laptop has 5.7 GB RAM and `/tmp` is RAM: no Livre binaries in `/tmp`; build with `-j 2` in a capped `systemd-run --user --scope`.

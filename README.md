@@ -40,6 +40,8 @@ Cori (public domain, LibriVox).
 Free Books are from [Project Gutenberg](https://www.gutenberg.org): in the public domain in the US; elsewhere, check your
 country's rules. Covers for books that come without one are from [Open Library](https://openlibrary.org), which Livre asks
 by title and author. Settings → Covers turns that off.
+Textbooks are from [OpenStax](https://openstax.org), and a few programming books from their authors on GitHub, under
+Creative Commons licences (mostly for non-commercial use).
 
 ## Build & run
 

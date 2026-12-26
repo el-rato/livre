@@ -319,26 +319,25 @@ fn refresh(ui: &AppWindow, state: &Shared) {
     let result = (|| -> livre_core::library::Result<()> {
         let count = s.lib.count()?;
         ui.set_library_count(count as i32);
-        crate::free_books::library_changed(&s.lib, count);
-        let reading = s.lib.continue_reading(12)?;
-        // What is being read has its place above.
+        crate::free_books::library_changed(&s.lib);
+        let mut reading = s.lib.continue_reading(12)?;
         let mut recent = s.lib.recently_added(40)?;
         recent.retain(|b| b.last_opened_at.is_none());
-        recent.truncate(16);
+        recent.truncate(17);
+        // Nothing begun: the newest book is the one to begin. It isn't shown
+        // twice.
+        if reading.is_empty() && !recent.is_empty() {
+            reading.push(recent.remove(0));
+        }
         let left = match reading.first() {
             Some(book) => crate::stats::book_left(book.progress, s.lib.reading_speed(book.id)?),
             None => None,
         };
         ui.set_hero_note(left.unwrap_or_default().into());
-        let pdfs = s.lib.list(&Query {
-            format: Some(Format::Pdf),
-            ..Default::default()
-        })?;
         let more = reading.iter().skip(1).cloned().collect();
         ui.set_reading_books(s.items(reading));
         ui.set_more_books(s.items(more));
         ui.set_recent_books(s.items(recent));
-        ui.set_pdf_books(s.items(pdfs));
         let finished = crate::stats::finished_this_year(&s.lib)?;
         // On the shelf of books read, progress and "new" say nothing.
         let shelf: Vec<BookItem> = finished
@@ -490,35 +489,10 @@ fn shrink_cover(cover: &Image, width: u32, height: u32) -> Option<Image> {
     ))
 }
 
-const BACKDROP: (u32, u32) = (880, 330);
-
 /// Answer the covers' requests for a picture of their own size.
 fn install_cover_art(ui: &AppWindow) {
     /// Sizes kept; resizing the window asks for many that are never used again.
     const KEEP: usize = 300;
-    // Behind the big card: soft, so a small picture is enough.
-    let behind: RefCell<HashMap<PathBuf, Image>> = RefCell::default();
-    ui.global::<CoverArt>().on_backdrop(move |cover| {
-        let Some(path) = cover.path().map(Path::to_path_buf) else {
-            return cover;
-        };
-        if let Some(soft) = behind.borrow().get(&path) {
-            return soft.clone();
-        }
-        let soft = cover
-            .to_rgba8()
-            .and_then(|px| {
-                let size = (px.width(), px.height());
-                livre_render::quote::behind_text(px.as_bytes(), size, BACKDROP.0, BACKDROP.1)
-            })
-            .map_or(cover, |px| {
-                Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
-                    &px, BACKDROP.0, BACKDROP.1,
-                ))
-            });
-        behind.borrow_mut().insert(path, soft.clone());
-        soft
-    });
     let made: RefCell<HashMap<(PathBuf, i32, i32), Image>> = RefCell::default();
     ui.global::<CoverArt>()
         .on_sized(move |cover, width, height| {

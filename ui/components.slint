@@ -102,14 +102,6 @@ export component FocusRing inherits FocusScope {
     }
 }
 
-// The name of a sidebar icon while the sidebar is an icon rail; drawn by the
-// window, over everything.
-export global RailTip {
-    in-out property <string> text;
-    in-out property <length> y;
-    in-out property <bool> shown;
-}
-
 // A vertically scrolling page that follows keyboard focus.
 export component PageScroll inherits Flickable {
     in property <bool> active;
@@ -167,112 +159,52 @@ export component Icon inherits Rectangle {
     }
 }
 
-export component SidebarItem inherits Rectangle {
-    in property <image> icon;
+// A page's name in the bar at the top. Bright: you are here.
+export component TopTab inherits Rectangle {
     in property <string> label;
     in property <bool> selected;
-    in property <int> count;
     callback clicked;
-    // Up/Down while focused.
+    // Left/Right while focused, and Down into the page.
     callback step(int);
+    callback enter();
     out property <bool> focused: ring.has-focus;
 
     public function grab-focus() {
         ring.focus();
     }
 
-    accessible-role: button;
+    accessible-role: tab;
     accessible-label: root.label;
+    accessible-item-selected: root.selected;
     accessible-action-default => { root.clicked(); }
+    width: text.preferred-width + (Theme.compact ? 14px : 26px);
     height: 36px;
     border-radius: 8px;
-    background: selected ? Theme.selection : touch.has-hover ? Theme.hover : transparent;
-    animate background { duration: Theme.fast; easing: ease-out; }
 
     touch := TouchArea {
         mouse-cursor: pointer;
-        clicked => {
-            RailTip.shown = false;
-            root.clicked();
-        }
-        changed has-hover => {
-            if (!self.has-hover && RailTip.text == root.label) {
-                RailTip.shown = false;
-            }
-        }
-    }
-    Timer {
-        interval: 350ms;
-        running: Theme.compact && touch.has-hover && !touch.pressed && !(RailTip.shown && RailTip.text == root.label);
-        triggered => {
-            RailTip.text = root.label;
-            RailTip.y = root.absolute-position.y + root.height / 2;
-            RailTip.shown = true;
-        }
+        clicked => { root.clicked(); }
     }
     ring := FocusRing {
         in-page: false;
         gap: 0px;
         activated => { root.clicked(); }
         arrow(dx, dy) => {
-            if (dy != 0) {
-                root.step(dy);
+            if (dx != 0) {
+                root.step(dx);
+            } else if (dy > 0) {
+                root.enter();
             }
-            return dy != 0;
+            return dx != 0 || dy > 0;
         }
     }
-
-    HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        spacing: 12px;
-        // Two icons crossfade: animating the tint would draw a new image for
-        // every colour in between.
-        Rectangle {
-            width: 17px;
-            Icon {
-                source: root.icon;
-                size: 17px;
-                tint: Theme.text-secondary;
-                opacity: root.selected ? 0 : 1;
-                animate opacity { duration: Theme.fast; }
-            }
-            Icon {
-                source: root.icon;
-                size: 17px;
-                tint: Theme.accent;
-                opacity: root.selected ? 1 : 0;
-                animate opacity { duration: Theme.fast; }
-            }
-        }
-        if !Theme.compact: Text {
-            text: root.label;
-            font-size: 14px;
-            font-weight: root.selected ? 600 : 400;
-            color: Theme.text;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-        }
-        if !Theme.compact && root.count > 0: Text {
-            text: root.count;
-            font-size: 12px;
-            color: Theme.text-secondary;
-            vertical-alignment: center;
-        }
-    }
-}
-
-// The name of a group in the sidebar; a gap in the icon rail.
-export component SidebarHeading inherits Rectangle {
-    in property <string> text;
-    height: Theme.compact ? 14px : 38px;
-    if !Theme.compact: Text {
-        x: 10px;
-        y: 17px;
-        text: root.text;
-        font-size: 11px;
+    text := Text {
+        text: root.label;
+        font-size: Theme.compact ? 13px : 15px;
         font-weight: 600;
-        color: Theme.text-secondary;
+        color: Theme.text;
+        opacity: root.selected ? 1 : touch.has-hover ? 0.9 : 0.62;
+        animate opacity { duration: Theme.fast; easing: ease-out; }
     }
 }
 
@@ -340,8 +272,7 @@ export component EmptyState inherits VerticalLayout {
     }
     Text {
         text: root.title;
-        font-family: Theme.serif;
-        font-size: 23px;
+        font-size: 22px;
         font-weight: 700;
         letter-spacing: -0.3px;
         color: Theme.text;
@@ -374,8 +305,7 @@ export component PageHeader inherits HorizontalLayout {
         spacing: 3px;
         Text {
             text: root.title;
-            font-family: Theme.serif;
-            font-size: Theme.compact ? 28px : 34px;
+            font-size: Theme.compact ? 26px : 32px;
             font-weight: 700;
             letter-spacing: -0.7px;
             color: Theme.text;
@@ -404,8 +334,7 @@ export component ShelfTitle inherits HorizontalLayout {
     spacing: 12px;
     Text {
         text: root.text;
-        font-family: Theme.serif;
-        font-size: 21px;
+        font-size: 20px;
         font-weight: 700;
         letter-spacing: -0.3px;
         color: Theme.text;

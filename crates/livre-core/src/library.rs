@@ -94,6 +94,9 @@ pub struct Book {
     pub progress: f64,
     /// Read to the end, and not started again since.
     pub finished: bool,
+    /// Whether this PDF shows its pages rather than its text; the reader's
+    /// settings decide when `None`.
+    pub as_pages: Option<bool>,
 }
 
 /// How long a removed book can be brought back.
@@ -150,7 +153,7 @@ pub struct Query {
 
 const BOOK_COLUMNS: &str = "id, hash, format, title, author, file_path, source, cover_path, \
                             added_at, last_opened_at, progress, \
-                            (finished_at IS NOT NULL AND progress >= 0.97)";
+                            (finished_at IS NOT NULL AND progress >= 0.97), as_pages";
 
 fn book_from_row(r: &Row<'_>) -> rusqlite::Result<Book> {
     Ok(Book {
@@ -170,6 +173,7 @@ fn book_from_row(r: &Row<'_>) -> rusqlite::Result<Book> {
         last_opened_at: r.get(9)?,
         progress: r.get(10)?,
         finished: r.get(11)?,
+        as_pages: r.get(12)?,
     })
 }
 
@@ -195,16 +199,26 @@ impl Library {
 
     /// Copy a book into the library folder and add it.
     pub fn import(&self, src: &Path) -> Result<ImportOutcome> {
-        self.add(src, Source::Import)
+        self.add(src, Source::Import, None)
+    }
+
+    /// The same, for a file that doesn't say (well) what it is.
+    pub fn import_as(&self, src: &Path, title: &str, author: &str) -> Result<ImportOutcome> {
+        self.add(src, Source::Import, Some((title, author)))
     }
 
     /// Add a book that lives in a watched folder, leaving it where it is.
     /// Cheap when the file is already indexed and unchanged.
     pub fn index_in_place(&self, src: &Path) -> Result<ImportOutcome> {
-        self.add(src, Source::Watch)
+        self.add(src, Source::Watch, None)
     }
 
-    fn add(&self, src: &Path, source: Source) -> Result<ImportOutcome> {
+    fn add(
+        &self,
+        src: &Path,
+        source: Source,
+        named: Option<(&str, &str)>,
+    ) -> Result<ImportOutcome> {
         let format = Format::from_path(src).ok_or_else(|| LibraryError::Unsupported(src.into()))?;
         let (size, mtime) = file_stamp(src)?;
         let src_str = src.to_string_lossy();
@@ -267,7 +281,11 @@ impl Library {
             return outcome(self);
         }
 
-        let meta = extract_metadata(format, src);
+        let mut meta = extract_metadata(format, src);
+        if let Some((title, author)) = named {
+            meta.title = Some(title.to_string());
+            meta.authors = vec![author.to_string()];
+        }
         let title = meta
             .title
             .clone()
@@ -316,6 +334,7 @@ impl Library {
             last_opened_at: None,
             progress: 0.0,
             finished: false,
+            as_pages: None,
         }))
     }
 
@@ -476,8 +495,18 @@ impl Library {
         Ok(())
     }
 
-    /// This book is number `number` at Project Gutenberg.
-    pub fn set_gutenberg(&self, id: i64, number: u32) -> Result<()> {
+    /// Read this PDF as pages, or as text, whatever the settings say.
+    pub fn set_as_pages(&self, id: i64, pages: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE books SET as_pages = ?2 WHERE id = ?1",
+            params![id, pages],
+        )?;
+        Ok(())
+    }
+
+    /// This is free book number `number`: Project Gutenberg's, or a textbook
+    /// (`Textbook::is`).
+    pub fn set_free_number(&self, id: i64, number: u32) -> Result<()> {
         self.conn.execute(
             "UPDATE books SET gutenberg = ?2 WHERE id = ?1",
             params![id, number],
@@ -485,8 +514,8 @@ impl Library {
         Ok(())
     }
 
-    /// The books in the library that came from Project Gutenberg, by number.
-    pub fn from_gutenberg(&self) -> Result<HashMap<u32, i64>> {
+    /// The free books in the library, by number.
+    pub fn free_numbers(&self) -> Result<HashMap<u32, i64>> {
         let mut stmt = self.conn.prepare(
             "SELECT gutenberg, id FROM books WHERE gutenberg IS NOT NULL AND removed_at IS NULL",
         )?;
@@ -608,7 +637,7 @@ impl Library {
             "SELECT {BOOK_COLUMNS}, removed_at FROM books \
              WHERE removed_at IS NOT NULL ORDER BY removed_at DESC, id DESC"
         ))?;
-        let rows = stmt.query_map([], |r| Ok((book_from_row(r)?, r.get(12)?)))?;
+        let rows = stmt.query_map([], |r| Ok((book_from_row(r)?, r.get("removed_at")?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -1103,7 +1132,7 @@ mod tests {
     }
 
     #[test]
-    fn remembers_books_from_gutenberg() {
+    fn remembers_free_books() {
         let tmp = tempfile::tempdir().unwrap();
         let lib = Library::open(&AppPaths::at(tmp.path().join("data")).unwrap()).unwrap();
         let src = tmp.path().join("a.epub");
@@ -1111,10 +1140,27 @@ mod tests {
         let ImportOutcome::Added(book) = lib.import(&src).unwrap() else {
             panic!("not added");
         };
-        lib.set_gutenberg(book.id, 158).unwrap();
-        assert_eq!(lib.from_gutenberg().unwrap().get(&158), Some(&book.id));
+        lib.set_free_number(book.id, 158).unwrap();
+        assert_eq!(lib.free_numbers().unwrap().get(&158), Some(&book.id));
         lib.remove(book.id).unwrap();
-        assert!(lib.from_gutenberg().unwrap().is_empty());
+        assert!(lib.free_numbers().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_pdf_can_have_its_own_name_and_way_of_reading() {
+        let (dir, lib) = library();
+        let pdf = dir.path().join("1000000415.pdf");
+        fs::write(&pdf, livre_pdf::testing::sample_pdf(2)).unwrap();
+        let ImportOutcome::Added(b) = lib.import_as(&pdf, "Physics", "Ann Roe").unwrap() else {
+            panic!()
+        };
+        assert_eq!((&*b.title, &*b.author), ("Physics", "Ann Roe"));
+        assert!(b.cover_path.is_some());
+        assert_eq!(b.as_pages, None);
+        for pages in [true, false] {
+            lib.set_as_pages(b.id, pages).unwrap();
+            assert_eq!(lib.get(b.id).unwrap().unwrap().as_pages, Some(pages));
+        }
     }
 
     #[test]

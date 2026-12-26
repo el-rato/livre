@@ -7,6 +7,7 @@ use livre_layout::Rect;
 use livre_render::{Mark, MarkStyle};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
+use super::text::PagedText;
 use super::{Cmd, Msg, Pos, Reader, Shared, Worker};
 use crate::{ReaderState, SearchRow};
 
@@ -37,6 +38,7 @@ pub(super) struct Found {
 /// Worker state: the matches of the last search.
 #[derive(Default)]
 pub(super) struct Search {
+    query: String,
     hits: Vec<(usize, Range<usize>)>,
     current: Option<usize>,
 }
@@ -132,20 +134,24 @@ impl Worker {
         match cmd {
             SearchCmd::Find { query, token } => {
                 let started = std::time::Instant::now();
-                self.search = Search::default();
+                self.search = Search {
+                    query: query.trim().to_string(),
+                    ..Search::default()
+                };
                 let mut found = Vec::new();
                 let mut total = 0usize;
                 let mut section = 0;
-                while let Some(chapter) = self.source.text_chapter(section) {
-                    let ranges = matches(&chapter.text, query.trim());
+                while let Some(text) = self.source.search_text(section) {
+                    let ranges = matches(&text, query.trim());
                     total += ranges.len();
                     let mut rows = Vec::new();
                     for r in ranges {
                         if self.search.hits.len() >= MAX_HITS {
                             break;
                         }
-                        let (before, matched, after) = context(&chapter.text, &r);
-                        let page = chapter.page_for_offset(r.start);
+                        let (before, matched, after) = context(&text, &r);
+                        let chapter = self.source.chapter_ready(section);
+                        let page = chapter.map_or(0, |c| c.page_for_offset(r.start));
                         rows.push(((section, page), before, matched, after));
                         self.search.hits.push((section, r));
                     }
@@ -175,9 +181,11 @@ impl Worker {
                 };
                 self.search.current = Some(i);
                 self.cache.clear();
+                self.source.text_chapter(section);
                 let Some(loc) = self.source.text_locator(section, range.start) else {
                     return;
                 };
+                self.jumped = true;
                 self.drop_selection();
                 self.locate_exact(loc);
                 self.save_position();
@@ -193,11 +201,33 @@ impl Worker {
         }
     }
 
+    /// The sections aren't what they were: find the same matches again.
+    pub(super) fn search_again(&mut self) {
+        if self.search.hits.is_empty() {
+            return;
+        }
+        let mut hits = Vec::new();
+        let mut section = 0;
+        while hits.len() < MAX_HITS
+            && let Some(text) = self.source.search_text(section)
+        {
+            let found = matches(&text, &self.search.query);
+            hits.extend(found.into_iter().map(|r| (section, r)));
+            section += 1;
+        }
+        hits.truncate(MAX_HITS);
+        self.search.hits = hits;
+    }
+
     /// Search matches on page `pos`.
     pub(super) fn search_marks(&self, pos: Pos) -> Vec<Mark> {
-        let Some(chapter) = self.source.chapter_ready(pos.0) else {
-            return Vec::new();
-        };
+        match self.source.chapter_ready(pos.0) {
+            Some(chapter) => self.found_marks(chapter, pos),
+            None => Vec::new(),
+        }
+    }
+
+    pub(super) fn found_marks(&self, chapter: &dyn PagedText, pos: Pos) -> Vec<Mark> {
         let page = chapter.page_range(pos.1);
         let mut rects: Vec<Rect> = Vec::new();
         let mut current: Vec<Rect> = Vec::new();

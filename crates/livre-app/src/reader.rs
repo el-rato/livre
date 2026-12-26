@@ -17,7 +17,7 @@ use livre_core::{
     AppPaths, Book, Format, Library, Locator, PageTurn, ReaderPrefs, ReaderTheme, Settings,
 };
 use livre_epub::EpubBook;
-use livre_layout::{Chapter, ReadingStyle, Viewport};
+use livre_layout::{ReadingStyle, Viewport};
 use livre_pdf::PdfDocument;
 use livre_render::{Curl, CurlStyle, Mark, Theme, render_curl};
 use slint::{
@@ -36,6 +36,7 @@ mod reading;
 mod reflow;
 mod search;
 mod speech;
+mod text;
 
 use search::{Found, Search, SearchCmd};
 use speech::{Speech, SpeechCmd};
@@ -43,6 +44,7 @@ use speech::{Speech, SpeechCmd};
 use crate::stats::Place;
 
 use annotate::{NoteCmd, NoteHit, Notes, NotesUi, SelectPhase, SelectionInfo};
+use text::{PagedText, PrintedText};
 
 use epub::EpubSource;
 use pdf::PdfSource;
@@ -234,7 +236,11 @@ enum Cmd {
     /// Go to a position (e.g. a page picked from the thumbnails).
     GoTo(Locator),
     /// Continuous scroll moved to a position: remember it, update labels.
-    SetPos(Locator),
+    ScrollPos {
+        page: usize,
+        /// How far down the page, 0..1.
+        height: f32,
+    },
     /// Continuous scroll: page heights at this width (device px).
     ScrollLayout {
         width_px: u32,
@@ -313,6 +319,10 @@ struct Frame {
     /// The words on the current page, for screen readers.
     text: String,
     bookmarked: bool,
+    /// Two pages side by side.
+    spread: bool,
+    /// Where that is on the PDF's page, by height, for the scrolling list.
+    scroll_to: Option<(usize, f32)>,
 }
 
 enum Msg {
@@ -417,12 +427,32 @@ trait PageSource {
         false
     }
     /// Text views: chapter `section`, laid out now if it wasn't.
-    fn text_chapter(&mut self, _section: usize) -> Option<&Chapter> {
+    fn text_chapter(&mut self, _section: usize) -> Option<&dyn PagedText> {
         None
     }
     /// Chapter `section` if it's laid out already.
-    fn chapter_ready(&self, _section: usize) -> Option<&Chapter> {
+    fn chapter_ready(&self, _section: usize) -> Option<&dyn PagedText> {
         None
+    }
+    /// Chapter `section`'s text, to search it; `None` after the last.
+    fn search_text(&mut self, section: usize) -> Option<Rc<str>> {
+        self.text_chapter(section).map(|c| c.text().into())
+    }
+    /// Page view: page `page` as the scrolling list shows it.
+    fn scroll_text(&self, _page: usize, _width: u32, _height: u32) -> Option<PrintedText> {
+        None
+    }
+    /// A place on a PDF page by its height (0..1), as a locator, and back.
+    fn locator_at(&self, page: usize, height: f32) -> Locator {
+        let y = (height * 1000.0) as u16;
+        Locator::Pdf { page, y }
+    }
+    fn height_of(&self, _page: usize, y: u16) -> f32 {
+        f32::from(y) / 1000.0
+    }
+    /// Two pages are shown side by side.
+    fn is_spread(&self) -> bool {
+        false
     }
     /// A text position as a locator that outlives this view (approximate
     /// for reflowed PDFs: the marked text pins it down again).
@@ -441,6 +471,8 @@ trait PageSource {
     fn render_marked(&mut self, pos: Pos, _marks: &[Mark]) -> PageBuf {
         self.render(pos)
     }
+    /// Draw marks on a finished page of the scrolling list.
+    fn draw_marks(&self, _page: &mut PageBuf, _marks: &[Mark]) {}
     /// One piece of background work near `here`; true when the labels
     /// should be refreshed.
     fn background_step(&mut self, _here: Pos) -> bool {
@@ -463,6 +495,8 @@ struct Worker {
     /// only knows pages, or spreads).
     scroll_spot: Option<Locator>,
     pos: Option<Pos>,
+    /// The reader asked to go somewhere: a scrolling list follows.
+    jumped: bool,
     seq: u64,
     cache: Vec<(Pos, PageBuf)>,
     send: Box<dyn Fn(Msg) + Send>,
@@ -493,6 +527,7 @@ impl Worker {
             pending_locator,
             exact: None,
             pos: None,
+            jumped: false,
             seq: 0,
             cache: Vec::new(),
             send,
@@ -589,6 +624,7 @@ impl Worker {
                 self.pending_locator = None;
                 self.cache.clear();
                 self.drop_selection();
+                self.sections_moved();
                 self.locate_exact(anchor.unwrap_or(Locator::START));
                 self.send_frame();
             }
@@ -669,20 +705,24 @@ impl Worker {
             }
             Cmd::Toc(i) => {
                 if let Some(pos) = self.source.toc_target(i) {
+                    self.jumped = true;
                     self.go(pos);
                 }
             }
             Cmd::Scrub(fraction) => {
                 let pos = self.source.scrub(fraction.clamp(0.0, 1.0));
+                self.jumped = true;
                 self.go(pos);
             }
             Cmd::GoTo(loc) => {
+                self.jumped = true;
                 self.drop_selection();
                 self.locate_exact(loc);
                 self.save_position();
                 self.send_frame();
             }
-            Cmd::SetPos(loc) => {
+            Cmd::ScrollPos { page, height } => {
+                let loc = self.source.locator_at(page, height);
                 // Saved as is: the page view would snap it to a spread.
                 let pos = self.source.locate(loc);
                 self.pos = Some(pos);
@@ -705,7 +745,7 @@ impl Worker {
                     .scroll_spot
                     .filter(|&l| self.pos.is_none() || Some(self.source.locate(l)) == self.pos);
                 let at = match spot.or_else(|| self.pos.and_then(|p| self.source.locator(p))) {
-                    Some(Locator::Pdf { page, y }) => (page, f32::from(y) / 1000.0),
+                    Some(Locator::Pdf { page, y }) => (page, self.source.height_of(page, y)),
                     _ => (0, 0.0),
                 };
                 (self.send)(Msg::ScrollLayout { token, heights, at });
@@ -716,7 +756,9 @@ impl Worker {
                 token,
             } => {
                 for (page, height) in pages {
-                    if let Some(image) = self.source.render_scroll(page, width_px, height) {
+                    if let Some(mut image) = self.source.render_scroll(page, width_px, height) {
+                        let marks = self.scroll_marks(page, width_px, height);
+                        self.source.draw_marks(&mut image, &marks);
                         (self.send)(Msg::ScrollPage { token, page, image });
                     }
                 }
@@ -730,6 +772,8 @@ impl Worker {
                     return; // the first layout will place us
                 }
                 self.cache.clear();
+                self.drop_selection();
+                self.sections_moved();
                 self.locate_exact(anchor.unwrap_or(Locator::START));
                 self.send_frame();
             }
@@ -746,6 +790,13 @@ impl Worker {
         self.pos
             .and_then(|p| self.source.locator(p))
             .or(self.pending_locator)
+    }
+
+    /// The view may have put its text in other sections (a PDF's page alone,
+    /// or with the one beside it): find everything again.
+    fn sections_moved(&mut self) {
+        self.notes.placed.clear();
+        self.search_again();
     }
 
     /// Go to `loc`, remembering it exactly.
@@ -813,6 +864,8 @@ impl Worker {
             text_box: None,
             text: String::new(),
             bookmarked,
+            spread: false,
+            scroll_to: None,
             seq: self.seq,
             pages: [None, None, None],
             page_size: self.source.page_size(),
@@ -861,6 +914,13 @@ impl Worker {
             text_box,
             text,
             bookmarked,
+            spread: self.source.is_spread(),
+            scroll_to: match self.anchor() {
+                Some(Locator::Pdf { page, y }) if std::mem::take(&mut self.jumped) => {
+                    Some((page, self.source.height_of(page, y)))
+                }
+                _ => None,
+            },
             zoom,
             pdf_page,
             seq: self.seq,
@@ -1145,7 +1205,16 @@ pub fn install(ui: &AppWindow, paths: &AppPaths) -> Shared {
     let r = reader.clone();
     state.on_set_pdf_view(move |i| Reader::set_pdf_view(&r, i == 1));
     let r = reader.clone();
-    state.on_set_spread(move |on| r.borrow_mut().update_prefs(|p| p.pdf_spread = on));
+    state.on_set_spread(move |on| {
+        r.borrow_mut().update_prefs(|p| {
+            p.pdf_spread = on;
+            if on {
+                // Even where that makes the print small.
+                p.pdf_zoom = 1.0;
+                p.pdf_auto = Some(false);
+            }
+        });
+    });
 
     annotate::install(ui, &reader);
     define::install(ui, &reader);
@@ -1359,6 +1428,14 @@ fn lock_in(weak: &slint::Weak<AppWindow>, on: bool) {
     });
 }
 
+fn zoom_label(zoom: f32) -> slint::SharedString {
+    if zoom <= 1.001 {
+        "Fit".into()
+    } else {
+        format!("{}%", (zoom * 100.0).round()).into()
+    }
+}
+
 impl Reader {
     /// Open a book in the reader.
     pub fn open(this: &Shared, book: &Book) {
@@ -1367,7 +1444,7 @@ impl Reader {
         me.book = Some(book.clone());
         me.stop_thumbs();
         me.end_scroll();
-        me.fixed = book.format == Format::Pdf && me.prefs.pdf_original;
+        me.fixed = book.format == Format::Pdf && me.shows_pages();
         me.zoom = 1.0;
         me.session = None; // the old worker stops when its channel closes
         me.reset_curl();
@@ -1384,6 +1461,7 @@ impl Reader {
         let state = ui.global::<ReaderState>();
         state.set_book_title(book.title.clone().into());
         state.set_is_pdf(me.fixed);
+        state.set_pdf_view(i32::from(me.shows_pages()));
         state.set_pdf_book(book.format == Format::Pdf);
         state.set_loading(true);
         state.set_shift(0.0);
@@ -1410,7 +1488,7 @@ impl Reader {
         });
         let format = book.format;
         let fallback_title = book.title.clone();
-        let original = me.prefs.pdf_original;
+        let original = me.shows_pages();
         let cache_dir = me.paths.root().join("reflow");
         let spawned = std::thread::Builder::new()
             .name("reader".into())
@@ -1450,11 +1528,8 @@ impl Reader {
             scale,
             style,
         });
-        let _ = tx.send(Cmd::Zoom {
-            zoom: me.prefs.pdf_zoom,
-            spread: me.prefs.pdf_spread,
-        });
         me.session = Some(Session { tx });
+        me.send_zoom();
         if me.fixed && me.prefs.pdf_scroll {
             me.start_scroll();
         }
@@ -1464,6 +1539,17 @@ impl Reader {
         if let Some(s) = &self.session {
             let _ = s.tx.send(cmd);
         }
+    }
+
+    fn send_zoom(&self) {
+        self.send(Cmd::Zoom {
+            zoom: if self.prefs.auto_zoom() {
+                pdf::AUTO
+            } else {
+                self.prefs.pdf_zoom
+            },
+            spread: self.prefs.pdf_spread && self.scroll.is_none(),
+        });
     }
 
     /// Show `loc` in the open book.
@@ -1628,15 +1714,23 @@ impl Reader {
         let time_left = frame.place.and_then(|p| self.reading_moved(p));
         state.set_page_hint(time_left.unwrap_or(frame.page_hint).into());
         state.set_progress(frame.progress);
-        self.zoom = frame.zoom;
+        if self.scroll.is_some() {
+            // Asked to go somewhere: the list follows.
+            if let Some((page, height)) = frame.scroll_to {
+                let _ = slint::invoke_from_event_loop(move || {
+                    with_reader(|r| r.scroll_to(page, height));
+                });
+            }
+        } else {
+            self.zoom = frame.zoom;
+            state.set_zoom_label(zoom_label(frame.zoom));
+            if self.fixed {
+                state.set_spread(frame.spread);
+            }
+        }
         if let Some(page) = frame.pdf_page {
             state.set_current_page(page as i32);
         }
-        state.set_zoom_label(if frame.zoom <= 1.001 {
-            "Fit".into()
-        } else {
-            format!("{}%", (frame.zoom * 100.0).round()).into()
-        });
         state.set_loading(false);
         if self.recap_due && frame.progress > 0.0 {
             self.recap_on_open();
@@ -2054,6 +2148,7 @@ impl Reader {
             me.start_scroll();
         } else {
             me.end_scroll();
+            me.send_zoom();
             me.relayout();
         }
     }
@@ -2084,11 +2179,9 @@ impl Reader {
         });
         let state = ui.global::<ReaderState>();
         state.set_scroll_mode(true);
-        state.set_zoom_label(if self.zoom <= 1.001 {
-            "Fit".into()
-        } else {
-            format!("{}%", (self.zoom * 100.0).round()).into()
-        });
+        state.set_zoom_label(zoom_label(self.zoom));
+        // Page by page: the list knows no spreads.
+        self.send_zoom();
         self.send(Cmd::ScrollLayout {
             width_px,
             token: self.scroll_token,
@@ -2150,6 +2243,25 @@ impl Reader {
         self.scroll_moved(target.max(0.0), height);
     }
 
+    /// Bring a place on `page` (0..1 of its height) under the eye.
+    fn scroll_to(&mut self, page: usize, height: f32) {
+        let Some(ui) = self.weak.upgrade() else {
+            return;
+        };
+        let Some(scroll) = &self.scroll else { return };
+        let Some(&top) = scroll.tops.get(page) else {
+            return;
+        };
+        let view = ui.window().size().height as f32 / scroll.scale;
+        let target = if height <= 0.0 {
+            top - SCROLL_GAP
+        } else {
+            top + height * scroll.heights[page] - view * SCROLL_PROBE
+        };
+        ui.invoke_reader_scroll_to(target.max(0.0));
+        self.scroll_moved(target.max(0.0), view);
+    }
+
     /// The list scrolled: draw what's (nearly) in view, let go of what's
     /// far away, and remember the page being read.
     fn scroll_moved(&mut self, top: f32, height: f32) {
@@ -2208,10 +2320,7 @@ impl Reader {
             });
         }
         if changed {
-            self.send(Cmd::SetPos(Locator::Pdf {
-                page,
-                y: (into * 1000.0) as u16,
-            }));
+            self.send(Cmd::ScrollPos { page, height: into });
         }
     }
 
@@ -2232,22 +2341,21 @@ impl Reader {
             self.send(Cmd::Theme(render_theme(self.prefs.theme)));
         }
         let view_changed = self.prefs.pdf_original != before.pdf_original;
-        let zoom_changed =
-            self.prefs.pdf_zoom != before.pdf_zoom || self.prefs.pdf_spread != before.pdf_spread;
+        let zoom_changed = self.prefs.pdf_zoom != before.pdf_zoom
+            || self.prefs.pdf_spread != before.pdf_spread
+            || self.prefs.pdf_auto != before.pdf_auto;
         if view_changed {
             return; // the caller reopens the book
         }
         if zoom_changed {
-            self.send(Cmd::Zoom {
-                zoom: self.prefs.pdf_zoom,
-                spread: self.prefs.pdf_spread,
-            });
+            self.send_zoom();
         }
         // Text settings: everything but what's handled above.
         let layout_changed = ReaderPrefs {
             theme: before.theme,
             page_turn: before.page_turn,
             pdf_zoom: before.pdf_zoom,
+            pdf_auto: before.pdf_auto,
             pdf_spread: before.pdf_spread,
             ..self.prefs.clone()
         } != before;
@@ -2288,7 +2396,7 @@ impl Reader {
         }
     }
 
-    /// Zoom in (+1), out (-1) or back to fit (0).
+    /// Zoom in (+1), out (-1) or back to the size Livre picks (0).
     /// In continuous scroll, zoom widens the list. Page view zooms the page;
     /// text views change the type size.
     fn zoom_step(this: &Shared, step: i32) {
@@ -2311,20 +2419,41 @@ impl Reader {
             _ => ZOOMS.iter().rev().copied().find(|&z| z < current - 0.01),
         }
         .unwrap_or(current);
-        me.update_prefs(|p| p.pdf_zoom = target);
+        me.update_prefs(|p| {
+            p.pdf_zoom = target;
+            p.pdf_auto = Some(step == 0);
+        });
         if me.scroll.is_some() {
             me.start_scroll();
         }
+    }
+
+    /// Whether PDFs, or this one, show their printed pages.
+    fn shows_pages(&self) -> bool {
+        let own = self.book.as_ref().and_then(|b| b.as_pages);
+        own.unwrap_or(self.prefs.pdf_original)
     }
 
     /// Switch a PDF between reflowed text (0) and printed pages (1).
     fn set_pdf_view(this: &Shared, original: bool) {
         let book = {
             let mut me = this.borrow_mut();
-            if me.prefs.pdf_original == original {
+            if me.shows_pages() == original {
                 return;
             }
-            me.update_prefs(|p| p.pdf_original = original);
+            // A book with its own way of being read keeps to itself.
+            let own = me.book.as_mut().filter(|b| b.as_pages.is_some());
+            if let Some(book) = own {
+                book.as_pages = Some(original);
+                let id = book.id;
+                let saved = Library::open(&me.paths).and_then(|l| l.set_as_pages(id, original));
+                if let Err(err) = saved {
+                    tracing::warn!(%err, "could not save how this PDF is read");
+                }
+                me.show_prefs();
+            } else {
+                me.update_prefs(|p| p.pdf_original = original);
+            }
             me.book.clone()
         };
         if let Some(book) = book {
@@ -2346,8 +2475,10 @@ impl Reader {
         state.set_spacing_index(nearest(&SPACINGS, p.line_spacing) as i32);
         state.set_margin_index(nearest(&MARGINS, p.margins) as i32);
         state.set_justify(p.justify);
-        state.set_pdf_view(i32::from(p.pdf_original));
-        state.set_spread(p.pdf_spread);
+        state.set_pdf_view(i32::from(self.shows_pages()));
+        if !self.fixed {
+            state.set_spread(p.pdf_spread);
+        }
         state.set_turn_index(match p.page_turn {
             PageTurn::Slide => 0,
             PageTurn::Curl => 1,
