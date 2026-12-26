@@ -12,6 +12,7 @@ mod reader;
 mod stats;
 mod system;
 mod update;
+mod voices;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -79,6 +80,7 @@ fn main() -> anyhow::Result<()> {
     update::install(&ui, &paths);
     let _midnight = stats::install(&ui, &paths);
     quote::install(&ui, &paths);
+    voices::install(&ui, &paths);
     let reader = reader::install(&ui, &paths);
     let _library = library_ui::install(&ui, &paths, reader).context("opening the library")?;
     install_drag_and_drop(&ui, &paths);

@@ -1,6 +1,6 @@
 [package]
 name = "livre-tts"
-description = "Read-aloud (Windows SpeechSynthesis, Linux Speech Dispatcher), reporting the word being spoken."
+description = "Read-aloud (Windows SpeechSynthesis, Linux Speech Dispatcher, or Piper's natural voices), reporting the word being spoken."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -22,6 +22,12 @@ windows = { version = "0.62", features = [
     "Storage_Streams",
 ] }
 windows-future = "0.3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

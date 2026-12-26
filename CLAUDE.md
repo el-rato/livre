@@ -19,7 +19,7 @@
 - AI: **hybrid**. The offline WordNet dictionary always works; **Claude or Gemini** (user choice in Settings, Gemini added on request 2026-12-23; one key per provider in the OS keychain via `keyring-core` stores: Credential Manager / Secret Service (zbus); Claude through the official `anthropic` Rust SDK, Gemini through `streamGenerateContent` over reqwest) adds:
   word meaning in context, explain/simplify passage, spoiler-free "previously on" recap.
   Haiku 5.5 (`claude-haiku-5-5`) for quick tasks, Sonnet 5.5 (`claude-sonnet-5-5`) for recaps;
-  Gemini: `gemini-3.5-flash-lite` / `gemini-3.8-flash`. Cache answers in SQLite.
+  Gemini (user, 2026-12-26; 20 requests/day each): `gemini-helium` for quick questions, `gemini-3.8-flash` for recaps, each stepping in for the other. Cache answers in SQLite.
 - v1 features: highlights/notes/bookmarks, themes & typography, dictionary & search, TTS (`Speaker` trait: Windows SpeechSynthesis via windows-rs, Linux Speech Dispatcher).
 - Later: reading stats + goals/streaks (M8). Deferred: collections, touch/pen, Ask-the-book, local LLM, sync.
 
@@ -255,6 +255,12 @@
 - Library look (user, 2026-12-26: "still looks basic"): Literata for page titles and `ShelfTitle`s, quiet neutral `Theme.selection` (accent only on icons), blurred
   cover behind the big card (`CoverArt.backdrop`), no book twice on Home, no NEW badges. Book actions live in `BookMenu` (right click, dots, Menu key; Delete
   removes). Reader controls are floating `Island`s, not full-width bars. Test library: Project Gutenberg EPUBs with real covers show flaws the samples hide.
+- Natural voices (user, 2026-12-26: "basic ass voice"): Piper (separate program, MIT, 2023.11.14-2) + 4 freely licensed English voices, downloaded on
+  request to `<data>/voices` (`voices.rs`, checksums pinned); offline. `livre-tts/natural.rs` = engine thread (JSON lines → WAV) + playing thread, next piece
+  made ahead (`Speaker::prepare`; the app must later `speak` exactly that text); word times are estimated. Linux plays through pw-play/paplay/aplay (no sound
+  library linked). Picker: only in the reader (`VoiceSheet` over the player). `Voices::choose` runs borrowed: `set_voice` must not call back in.
+  Silent test: put a fake `pw-play` that sleeps first in PATH; `LIVRE_VOICES=<dir> LIVRE_VOICE=<x.onnx> cargo test -p livre-tts real_voice`.
+- **No Frankenstein** (user, 2026-12-26): few choices, one place for each thing, no catalogues; tidy what exists before adding features.
 - Main-thread stack: `raise_stack_limit` (Linux, 64 MB) + `/STACK` in build.rs (Windows): `AppWindow::init` needs >8 MB in debug builds.
 - The Linux laptop has 5.7 GB RAM and `/tmp` is RAM: no Livre binaries in `/tmp`; build with `-j 2` in a capped `systemd-run --user --scope`.
 - [ ] M2 EPUB reader (pushed, not merged) · M3 PDF · M4 Annotations · M5 Dict/Search/TTS · M6 Curl · M7 AI (built, needs a real key test) · M8 Stats (built) · M9 Ship (started) ← **next**

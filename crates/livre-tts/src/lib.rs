@@ -1,5 +1,7 @@
 //! Read-aloud: Windows speech synthesis (WinRT) and, on Linux, Speech Dispatcher.
 //!
+//! Better still, a downloaded natural voice (`natural`).
+//!
 //! A [`Speaker`] owns a thread with the synthesizer and a media player. Each
 //! [`Speaker::speak`] synthesizes one piece of text, plays it, and reports
 //! the word being spoken (as a byte range of that text) and when it's done.
@@ -7,6 +9,46 @@
 use std::ops::Range;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
+
+mod natural;
+mod player;
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub use natural::{ENGINE as NATURAL_ENGINE, NaturalVoice};
+
+/// Who speaks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Voice {
+    /// The system's own.
+    System,
+    Natural(NaturalVoice),
+}
+
+/// The stretches of `text` between white space.
+pub(crate) fn tokens(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    text.split_whitespace().map(move |t| {
+        let start = t.as_ptr() as usize - text.as_ptr() as usize;
+        start..start + t.len()
+    })
+}
+
+/// The word inside a whitespace-separated token, without the punctuation
+/// around it ("seconds." → "seconds"), as Windows reports words. A token that
+/// is all punctuation stays whole.
+pub(crate) fn word_core(text: &str, token: Range<usize>) -> Range<usize> {
+    let t = &text[token.clone()];
+    let Some(first) = t.find(char::is_alphanumeric) else {
+        return token;
+    };
+    let last = t
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_alphanumeric())
+        .map_or(t.len(), |(i, c)| i + c.len_utf8());
+    token.start + first..token.start + last
+}
 
 /// What the speaker reports, for utterance `id`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +70,9 @@ enum Req {
 /// Speech on its own thread; dropping it stops speaking.
 pub struct Speaker {
     tx: Sender<Req>,
+    natural: Sender<natural::Req>,
+    /// The natural voice was the last to speak.
+    is_natural: AtomicBool,
 }
 
 /// Byte offset of each UTF-16 index of `text` (one past the end included).
@@ -45,33 +90,98 @@ fn utf16_to_bytes(text: &str) -> Vec<usize> {
 
 impl Speaker {
     /// `events(id, event)` is called on the speech thread.
-    pub fn new(events: impl Fn(u64, Event) + Send + 'static) -> Self {
+    pub fn new(events: impl Fn(u64, Event) + Send + Sync + 'static) -> Self {
+        let events = std::sync::Arc::new(events);
+        let (natural, natural_rx) = mpsc::channel();
+        let report = events.clone();
+        let spawned = std::thread::Builder::new()
+            .name("natural-speech".into())
+            .spawn(move || natural::run(&natural_rx, &*report));
+        if let Err(err) = spawned {
+            tracing::error!(%err, "could not start the natural speech thread");
+        }
         let (tx, rx) = mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("speech".into())
-            .spawn(move || run(rx, &events));
+            .spawn(move || run(rx, &*events));
         if let Err(err) = spawned {
             tracing::error!(%err, "could not start the speech thread");
         }
-        Self { tx }
+        Self {
+            tx,
+            natural,
+            is_natural: AtomicBool::new(false),
+        }
     }
 
     /// Speak `text` (replacing whatever is being spoken). `rate` is 1 for
     /// normal speed (0.5–3).
-    pub fn speak(&self, id: u64, text: String, rate: f64) {
-        let _ = self.tx.send(Req::Speak { id, text, rate });
+    pub fn speak(&self, id: u64, text: String, rate: f64, voice: &Voice) {
+        match voice {
+            Voice::System => {
+                self.switch(false);
+                let _ = self.tx.send(Req::Speak { id, text, rate });
+            }
+            Voice::Natural(voice) => {
+                self.switch(true);
+                let _ = self.natural.send(natural::Req::Speak {
+                    id,
+                    text,
+                    rate: rate.clamp(0.5, 3.0),
+                    voice: voice.clone(),
+                });
+            }
+        }
+    }
+
+    /// `text` is what will probably be spoken next: a natural voice makes it
+    /// ready, so that there is no gap.
+    pub fn prepare(&self, text: String, rate: f64, voice: &Voice) {
+        if let Voice::Natural(voice) = voice {
+            let _ = self.natural.send(natural::Req::Prepare {
+                text,
+                rate: rate.clamp(0.5, 3.0),
+                voice: voice.clone(),
+            });
+        }
+    }
+
+    /// Play a sound file (WAV or MP3).
+    pub fn play(&self, id: u64, file: PathBuf) {
+        self.switch(true);
+        let _ = self.natural.send(natural::Req::Play { id, file });
+    }
+
+    /// Silence the other kind of voice.
+    fn switch(&self, natural: bool) {
+        if self.is_natural.swap(natural, Ordering::SeqCst) != natural {
+            if natural {
+                let _ = self.tx.send(Req::Stop);
+            } else {
+                let _ = self.natural.send(natural::Req::Stop);
+            }
+        }
     }
 
     pub fn pause(&self) {
-        let _ = self.tx.send(Req::Pause);
+        let _ = if self.is_natural.load(Ordering::SeqCst) {
+            self.natural.send(natural::Req::Pause).is_ok()
+        } else {
+            self.tx.send(Req::Pause).is_ok()
+        };
     }
 
     pub fn resume(&self) {
-        let _ = self.tx.send(Req::Resume);
+        let _ = if self.is_natural.load(Ordering::SeqCst) {
+            self.natural.send(natural::Req::Resume).is_ok()
+        } else {
+            self.tx.send(Req::Resume).is_ok()
+        };
     }
 
     pub fn stop(&self) {
         let _ = self.tx.send(Req::Stop);
+        let _ = self.natural.send(natural::Req::Stop);
     }
 }
 
@@ -425,7 +535,7 @@ mod tests {
             let _ = tx.send((id, e));
         });
         let text = "The lamp turned once every nine seconds.";
-        speaker.speak(7, text.into(), 1.6);
+        speaker.speak(7, text.into(), 1.6, &Voice::System);
         let mut words = Vec::new();
         loop {
             match rx

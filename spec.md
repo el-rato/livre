@@ -235,7 +235,7 @@ Principle: **offline first, AI is extra.** Everything in §8 works without inter
 
 ### 9.1 Provider
 - `AiProvider` trait with two implementations, chosen in Settings: **Claude API** and **Gemini API** (the user's own key for each, stored in the OS keychain: Windows Credential Manager or Linux Secret Service).
-- Model routing: fast, cheap model (`claude-haiku-5-5`) for word meaning and explanations; a stronger model (`claude-sonnet-5-5`) for chapter recaps. Gemini: `gemini-3.5-flash-lite` and `gemini-3.8-flash`.
+- Model routing: fast, cheap model (`claude-haiku-5-5`) for word meaning and explanations; a stronger model (`claude-sonnet-5-5`) for chapter recaps. Gemini: `gemini-helium` and `gemini-3.8-flash`, each stepping in for the other when it is slow, busy or out of requests for the day.
 - Streaming responses (SSE) so text appears as it is generated.
 - Responses are cached in SQLite, keyed by (book, locator, feature) to save cost.
 - Settings: on/off per feature, a monthly usage counter, "Never send book text" master switch.

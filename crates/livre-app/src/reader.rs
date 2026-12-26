@@ -978,6 +978,8 @@ pub struct Reader {
     search_current: i32,
     sleep_timer: Timer,
     sleep_index: usize,
+    /// Reading aloud was asked for before there was a voice.
+    read_with_next_voice: bool,
     /// The passage the Explain card is about, for Simpler / More detail.
     explain_input: Option<livre_ai::PromptInput>,
     /// Offer a recap once the book is on screen (back after a break).
@@ -1031,6 +1033,7 @@ pub fn install(ui: &AppWindow, paths: &AppPaths) -> Shared {
         search_current: -1,
         sleep_timer: Timer::default(),
         sleep_index: 0,
+        read_with_next_voice: false,
         explain_input: None,
         recap_due: false,
         recap_token: 0,
@@ -1246,6 +1249,29 @@ fn with_reader(f: impl FnOnce(&mut Reader)) {
             f(&mut reader.borrow_mut());
         }
     });
+}
+
+/// Read aloud with another voice, from the current sentence on.
+pub fn set_voice(key: &str) {
+    with_reader(|me| me.voice_chosen(key));
+}
+
+/// Quiet for a moment: a voice's sample is about to play.
+pub fn pause_speech() {
+    with_reader(|me| {
+        let speaking = me.weak.upgrade().is_some_and(|ui| {
+            let state = ui.global::<ReaderState>();
+            state.get_speaking() && !state.get_speech_paused()
+        });
+        if speaking {
+            me.send(Cmd::Speech(speech::SpeechCmd::Pause));
+        }
+    });
+}
+
+/// "Previously on…" once more, after it failed.
+pub fn recap_again() {
+    with_reader(Reader::request_recap);
 }
 
 /// Livre is quitting, maybe with a book open: keep its reading time.
@@ -1976,6 +2002,10 @@ impl Reader {
         self.end_scroll();
         self.reset_curl();
         self.hide_timer.stop();
+        self.read_with_next_voice = false;
+        if let Some(ui) = self.weak.upgrade() {
+            ui.global::<crate::VoiceState>().set_open(false);
+        }
         lock_in(&self.weak, false);
         if let Some(ui) = self.weak.upgrade() {
             ui.set_reader_open(false);

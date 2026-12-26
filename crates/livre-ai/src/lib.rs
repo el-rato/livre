@@ -35,8 +35,7 @@ impl Provider {
         match (self, feature) {
             (Provider::Claude, Feature::Recap) => "claude-sonnet-5-5",
             (Provider::Claude, _) => "claude-haiku-5-5",
-            (Provider::Gemini, Feature::Recap) => "gemini-3.8-flash",
-            (Provider::Gemini, _) => "gemini-3.5-flash-lite",
+            (Provider::Gemini, _) => gemini::models(feature)[0],
         }
     }
 
@@ -71,6 +70,8 @@ pub enum AiError {
     BadKey,
     #[error("The AI is busy right now, or its free limit is used up. Try again in a moment.")]
     RateLimited,
+    #[error("Today's questions to the AI are used up. They start again at midnight Pacific time.")]
+    DayUsedUp,
     #[error("The account has no API credit left.")]
     NoCredit,
     #[error("Couldn't reach the AI. Check your internet connection.")]
